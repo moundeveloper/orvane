@@ -705,7 +705,7 @@ const presetStyle = (palette: WorkspaceTheme["palette"]): CSSProperties => ({
             <output>{{ background === 'plain' ? "—" : theme.soften + "%" }}</output>
           </span>
         </label>
-        <div class="theme-setting-row">
+        <div v-if="background === 'plain'" class="theme-setting-row">
           <span>Dot grid</span>
           <button type="button" class="theme-switch" role="switch" :aria-checked="theme.dots" aria-label="Dot grid" @click="update({ dots: !theme.dots })"></button>
         </div>

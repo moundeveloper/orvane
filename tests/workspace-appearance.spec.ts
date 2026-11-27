@@ -15,6 +15,28 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
 });
 
+test("the canvas dot grid is only available on Plain backgrounds", async ({ page }) => {
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  const panel = await openAppearance(page);
+  const dots = page.locator(".canvas-dots");
+  const toggle = panel.getByRole("switch", { name: "Dot grid" });
+  await expect(dots).toBeVisible();
+  await expect(toggle).toBeChecked();
+
+  for (const name of ["Image", "Video", "Code"]) {
+    await panel.getByRole("radio", { name, exact: true }).click();
+    await expect(page.locator(".theme-wallpaper")).toBeVisible();
+    await expect(dots).toHaveCount(0);
+    await expect(toggle).toHaveCount(0);
+  }
+
+  await panel.getByRole("radio", { name: "Plain", exact: true }).click();
+  await expect(dots).toBeVisible();
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(dots).toHaveCount(0);
+});
+
 test("header controls sit on the same frosted pill on every background", async ({ page }) => {
   await page.goto("/", { waitUntil: "domcontentloaded" });
   // The top-left wordmark and the full-width header frost band are gone.

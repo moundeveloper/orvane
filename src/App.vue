@@ -5271,7 +5271,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
     <div
-      v-if="appearance.dots"
+      v-if="appearance.backgroundType === 'plain' && appearance.dots"
       class="canvas-dots"
       :style="{
         backgroundPosition: `${camera.x}px ${camera.y}px`,

@@ -113,3 +113,7 @@ Quotes are the owner's own words (typos kept out). Newest last. Add to this file
 
 - Picked **Reader** (UI Maker `pinned-chat-bubble` r1, saved as v2): the existing two-eyed face, eyes reading while working, tilt + double blink + breathing amber dot while waiting, ^ ^ eyes and a drawn tick when done.
 - Asked to make it "more expressive" and rejected round r2 (brows, mouth, cheeks, catch-lights): "I didn't mean to give them an actual face, I meant the animations." Lesson: "expressive" means richer motion on the same design, not added features or details. Round r3 keeps the face and varies only the motion.
+
+## Canvas dot grid (27.11.2026)
+
+- Show the canvas dot grid only with a Plain background. Image, Video, and Code animation backgrounds have no grid overlay.
