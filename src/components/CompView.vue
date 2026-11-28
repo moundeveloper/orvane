@@ -575,19 +575,19 @@ const targetOptions = computed(() => targets.value.map((t) => ({ value: t.compon
 
     <footer v-if="comp" class="cp-tl">
       <div class="cp-names">
-        <div v-for="l in lanes" :key="l.id" :class="{ on: l.id === selected }" @click="selected = l.id">{{ label(l) }}</div>
         <div :class="{ on: selected === 'camera' }" @click="selected = 'camera'">Camera push</div>
+        <div v-for="l in lanes" :key="l.id" :class="{ on: l.id === selected }" @click="selected = l.id">{{ label(l) }}</div>
       </div>
       <div class="cp-lanes" @pointerdown="scrub">
         <div class="cp-ruler"><span v-for="t in ticks" :key="t" :style="{ left: (t / comp.duration) * 100 + '%' }">{{ t }}s</span></div>
+        <div class="cp-lane" :class="{ on: selected === 'camera' }">
+          <svg v-if="comp.camera" viewBox="0 0 1000 18" preserveAspectRatio="none"><path :d="cameraPath(1000, 18)" /></svg>
+          <div v-else class="cp-bar off"></div>
+        </div>
         <div v-for="l in lanes" :key="l.id" class="cp-lane" :class="{ on: l.id === selected }">
           <div v-if="l.kind === 'video'" class="cp-bar vid"></div>
           <svg v-else-if="motionLines(l.motion).length" viewBox="0 0 1000 18" preserveAspectRatio="none"><path :d="wave(motionLines(l.motion)[0]!.period, 1000, 18)" /></svg>
           <div v-else class="cp-bar"></div>
-        </div>
-        <div class="cp-lane" :class="{ on: selected === 'camera' }">
-          <svg v-if="comp.camera" viewBox="0 0 1000 18" preserveAspectRatio="none"><path :d="cameraPath(1000, 18)" /></svg>
-          <div v-else class="cp-bar off"></div>
         </div>
         <div class="cp-ph" :style="{ left: (time / comp.duration) * 100 + '%' }"></div>
         <div class="cp-keys"><span><kbd>Space</kbd>play</span><span><kbd>← →</kbd>frame</span><span><kbd>H</kbd>hide</span><span><kbd>C</kbd>camera</span></div>
@@ -607,16 +607,16 @@ const targetOptions = computed(() => targets.value.map((t) => ({ value: t.compon
 .cp button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; }
 .cp button:disabled { cursor: default; opacity: .5; }
 .cp-top { display: flex; align-items: center; gap: 10px; padding: 0 10px 0 12px; border-bottom: 1px solid var(--line); position: relative; }
-.cp-pick { max-width: 220px; }
+.cp-top :deep(.cp-pick) { width: 190px; flex: none; }
 .cp-name { font-weight: 600; color: var(--strong); }
-.cp-meta { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cp-meta { min-width: 0; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cp-transport { margin: 0 auto; display: flex; align-items: center; gap: 6px; }
 .cp-ib { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; color: var(--muted); }
 .cp-ib:hover:not(:disabled) { background: var(--hover); color: var(--strong); }
 .cp-ib.cp-play { background: var(--run); color: #fff; }
 .cp-ib.cp-play:hover:not(:disabled) { background: #2f5469; color: #fff; }
 .cp-ib:focus-visible, .cp-btn:focus-visible, .cp-eye:focus-visible, .cp-slider:focus-visible { outline: 2px solid #7b97a7; outline-offset: 1px; }
-.cp-time { font: 12px var(--mono); color: var(--strong); font-variant-numeric: tabular-nums; min-width: 118px; text-align: center; }
+.cp-time { white-space: nowrap; font: 12px var(--mono); color: var(--strong); font-variant-numeric: tabular-nums; min-width: 118px; text-align: center; }
 .cp-time span { color: var(--faint); }
 .cp .cp-btn { height: 26px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--pop); background: var(--raised); font-size: 12.5px; color: var(--text); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .cp .cp-btn:hover:not(:disabled) { background: var(--hover); }
@@ -671,6 +671,9 @@ const targetOptions = computed(() => targets.value.map((t) => ({ value: t.compon
 .cp-slider .fill { position: absolute; inset: 0 auto 0 0; background: linear-gradient(90deg, #e1ebf1, #c9d9e3); }
 .cp-slider .val { position: absolute; right: 7px; top: 0; line-height: 22px; font: 11.5px var(--mono); color: var(--strong); }
 .cp-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+/* Paired fields are short numbers: arrow keys step them, the stepper buttons would hide the value. */
+.cp-pair :deep(.number-stepper) { display: none; }
+.cp-pair :deep(.number-field input) { padding-inline: 6px; }
 .cp-num { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .cp-num b { font: 500 10.5px Inter, sans-serif; color: var(--faint); }
 .cp-num :deep(.number-field) { flex: 1; min-width: 0; }
