@@ -12,6 +12,7 @@ export type Kind =
   | "projects"
   | "notes"
   | "uimaker"
+  | "comp"
   | "browser"
   | "netsuite"
   | "certificates"
@@ -119,6 +120,7 @@ export function appMinimum(app: CanvasApp) {
   const git = flatten(app.blocks).some((block) => block.kind === "git");
   const notes = flatten(app.blocks).some((block) => block.kind === "notes");
   const uimaker = flatten(app.blocks).some((block) => block.kind === "uimaker");
+  const comp = flatten(app.blocks).some((block) => block.kind === "comp");
   const browser = flatten(app.blocks).some((block) => block.kind === "browser");
   const files = flatten(app.blocks).some((block) => block.kind === "files");
   const calendar = flatten(app.blocks).some((block) => block.kind === "calendar");
@@ -130,12 +132,12 @@ export function appMinimum(app: CanvasApp) {
     width: Math.max(
       180,
       app.minWidth ??
-        (uimaker ? 900 : claude ? 360 : certificates ? 640 : projects ? 900 : git ? 720 : notes ? 640 : files ? 560 : browser ? 480 : calendar ? 360 : terminal ? 420 : 180),
+        (uimaker ? 900 : comp ? 760 : claude ? 360 : certificates ? 640 : projects ? 900 : git ? 720 : notes ? 640 : files ? 560 : browser ? 480 : calendar ? 360 : terminal ? 420 : 180),
     ),
     height: Math.max(
       160,
       app.minHeight ??
-        (uimaker ? 560 : claude ? 440 : certificates ? 480 : projects ? 580 : git ? 440 : notes ? 440 : files ? 360 : browser ? 320 : calendar ? 380 : terminal ? 240 : 160),
+        (uimaker ? 560 : comp ? 480 : claude ? 440 : certificates ? 480 : projects ? 580 : git ? 440 : notes ? 440 : files ? 360 : browser ? 320 : calendar ? 380 : terminal ? 240 : 160),
     ),
   };
 }
@@ -263,6 +265,11 @@ export const kinds: { kind: Kind; name: string; description: string }[] = [
     description: "Draw the brief on a live component; an agent builds the next iteration",
   },
   {
+    kind: "comp",
+    name: "Comp",
+    description: "Layered motion compositions: plates, loops and live layers with blend modes, parallax and a camera",
+  },
+  {
     kind: "notes",
     name: "Notes workspace",
     description: "Nested pages, rich text, databases, search and trash",
@@ -353,6 +360,7 @@ export function makeBlock(kind: Kind): Block {
       projects: "Projects Hub",
       notes: "Notes workspace",
       uimaker: "UI Maker",
+      comp: "Comp",
       browser: "Web browser",
       netsuite: "NetSuite",
       certificates: "Certificate manager",

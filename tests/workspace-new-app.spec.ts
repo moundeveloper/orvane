@@ -12,7 +12,7 @@ test.beforeEach(async ({ page }) => {
 test("New app tiles keep their Create names and the search filters and creates", async ({ page }) => {
   const panel = page.getByRole("region", { name: "Workspace settings" });
   const tiles = panel.locator(".new-app-tile");
-  await expect(tiles).toHaveCount(12);
+  await expect(tiles).toHaveCount(13);
   for (const name of ["Create Git viewer", "Create Browser", "Create Certificate manager", "Create Terminal"])
     await expect(panel.getByRole("button", { name, exact: true })).toBeVisible();
   // Tiles drop the word "Create"; the long name is shortened on its tile.
@@ -37,7 +37,7 @@ test("New app tiles keep their Create names and the search filters and creates",
   // Esc clears the search first and keeps the panel open.
   await page.keyboard.press("Escape");
   await expect(search).toHaveValue("");
-  await expect(tiles).toHaveCount(12);
+  await expect(tiles).toHaveCount(13);
   await expect(panel).toBeVisible();
 
   // Enter creates the highlighted match and closes the panel, as a click does.

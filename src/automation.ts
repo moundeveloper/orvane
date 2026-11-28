@@ -39,6 +39,7 @@ const kind = z.enum([
   "projects",
   "notes",
   "uimaker",
+  "comp",
   "browser",
   "netsuite",
   "certificates",

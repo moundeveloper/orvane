@@ -70,6 +70,7 @@ const block: z.ZodType<Block> = z.lazy(() =>
       "projects",
       "notes",
       "uimaker",
+      "comp",
       "browser",
       "netsuite",
       "certificates",

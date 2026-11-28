@@ -65,7 +65,7 @@ test("Your workspace hovers stay visible and readable on every background", asyn
     if (await apply.isEnabled()) await apply.click();
     await appearance.getByRole("button", { name: "Back to Your workspace" }).click();
     const panel = page.getByRole("region", { name: "Workspace settings" });
-    await expect(panel.locator(".new-app-tile")).toHaveCount(12);
+    await expect(panel.locator(".new-app-tile")).toHaveCount(13);
     await page.mouse.move(2, 2);
     for (const { rest, hover } of await audit(page, cdp, base)) {
       if (!changed(rest, hover)) report.push(`${wall} ${palette}: no hover on "${rest.text}" (${rest.key})`);

@@ -1131,6 +1131,7 @@ const toolApps = {
   projects: { name: "Projects Hub", icon: "folder" },
   notes: { name: "Notes", icon: "text" },
   uimaker: { name: "UI Maker", icon: "edit", width: 1280, height: 800 },
+  comp: { name: "Comp", icon: "layers", width: 1240, height: 760 },
   browser: { name: "Browser", icon: "globe" },
   netsuite: { name: "NetSuite", icon: "globe" },
   certificates: { name: "Certificate manager", icon: "key" },
@@ -1160,6 +1161,7 @@ const newAppTiles: {
   { kind: "calendar", label: "Calendar", icon: "calendar", hint: "Days and scheduled triggers" },
   { kind: "flow-tests", label: "Test runs", icon: "video", hint: "Recorded flow tests" },
   { kind: "terminal", label: "Terminal", icon: "terminal", hint: "PowerShell in a folder" },
+  { kind: "comp", label: "Comp", icon: "layers", hint: "Layered motion backgrounds" },
 ];
 const newAppQuery = ref("");
 const newAppActive = ref(-1);
@@ -2137,6 +2139,7 @@ const stopCanvasCommands = registerCommands("canvas", () => {
     ["files", "folder-open"],
     ["notes", "text"],
     ["uimaker", "edit"],
+    ["comp", "layers"],
     ["browser", "globe"],
     ["git", "git"],
     ["projects", "folder"],

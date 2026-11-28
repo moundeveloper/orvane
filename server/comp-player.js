@@ -30,8 +30,8 @@
     }
     return out;
   }
-  /** Mounts comp into host. base resolves layer src paths. Returns a controller. */
-  function mountComp(host, comp, base) {
+  /** Mounts comp into host. base resolves layer src paths. opts.contain fits the whole frame (default: cover). Returns a controller. */
+  function mountComp(host, comp, base, opts = {}) {
     const W = comp.width || 1920, H = comp.height || 1080;
     host.innerHTML = "";
     const stage = document.createElement("div");
@@ -40,11 +40,21 @@
     host.appendChild(stage);
     const url = (src) => (/^(data:|https?:|blob:)/.test(src) ? src : base + src.split("/").map(encodeURIComponent).join("/"));
     const nodes = [];
+    // Everything about a layer that is not time-dependent; update() reapplies it in place.
+    function dress(n) {
+      const { L, wrap, el } = n;
+      wrap.style.mixBlendMode = L.blend || "normal";
+      wrap.style.webkitMaskImage = wrap.style.maskImage = L.mask || "";
+      if (n.baseCss === undefined) n.baseCss = el.style.cssText;
+      el.style.cssText = n.baseCss;
+      Object.assign(el.style, { position: "absolute", display: "block", left: (L.x || 0) + "px", top: (L.y || 0) + "px", width: (L.w ?? W) + "px", height: (L.h ?? H) + "px", transformOrigin: (L.motion && L.motion.sway && L.motion.sway.origin) || "50% 50%" });
+      if (L.style) el.style.cssText += ";" + L.style;
+      el.style.filter = L.filter || "";
+    }
     for (const L of comp.layers || []) {
       const wrap = document.createElement("div");
       wrap.dataset.layer = L.id;
-      Object.assign(wrap.style, { position: "absolute", left: "0", top: "0", width: W + "px", height: H + "px", pointerEvents: "none", mixBlendMode: L.blend || "normal", willChange: "transform" });
-      if (L.mask) { wrap.style.webkitMaskImage = L.mask; wrap.style.maskImage = L.mask; }
+      Object.assign(wrap.style, { position: "absolute", left: "0", top: "0", width: W + "px", height: H + "px", pointerEvents: "none", willChange: "transform" });
       let el;
       if (L.kind === "video") {
         el = document.createElement("video");
@@ -67,9 +77,6 @@
         el = document.createElement("div");
         el.style.background = L.color || "#000";
       }
-      Object.assign(el.style, { position: "absolute", display: "block", left: (L.x || 0) + "px", top: (L.y || 0) + "px", width: (L.w ?? W) + "px", height: (L.h ?? H) + "px", transformOrigin: (L.motion && L.motion.sway && L.motion.sway.origin) || "50% 50%" });
-      if (L.style) el.style.cssText += ";" + L.style;
-      if (L.filter) el.style.filter = L.filter;
       wrap.appendChild(el);
       stage.appendChild(wrap);
       let draw = null;
@@ -80,7 +87,9 @@
           console.error("Layer " + L.id + ": " + e.message);
         }
       }
-      nodes.push({ L, wrap, el, draw, ctx: L.kind === "canvas" ? el.getContext("2d") : null });
+      const n = { L, wrap, el, draw, ctx: L.kind === "canvas" ? el.getContext("2d") : null };
+      dress(n);
+      nodes.push(n);
     }
     let grainEl = null, tiles = [];
     if (comp.grain) {
@@ -97,10 +106,12 @@
     }
     function fit() {
       const r = host.getBoundingClientRect();
-      const s = Math.max(r.width / W, r.height / H) || 1;
+      const s = (opts.contain ? Math.min(r.width / W, r.height / H) : Math.max(r.width / W, r.height / H)) || 1;
       stage.style.transform = `translate(${(r.width - W * s) / 2}px,${(r.height - H * s) / 2}px) scale(${s})`;
     }
-    const cam = comp.camera || null;
+    let cam = comp.camera || null;
+    const shape = (c) => JSON.stringify([c.width, c.height, (c.layers || []).map((l) => [l.id, l.kind, l.src, l.code, l.text, l.color])]);
+    let current = shape(comp);
     function apply(t) {
       // camera push: ease in and out over period seconds, then back
       let push = 0;
@@ -178,6 +189,15 @@
         apply(t);
       },
       fit,
+      /** Applies an edited comp in place when only layer settings changed; returns false when it needs a remount. */
+      update(next) {
+        if (shape(next) !== current) return false;
+        cam = next.camera || null;
+        next.layers.forEach((L, i) => { nodes[i].L = L; dress(nodes[i]); });
+        if (grainEl) grainEl.style.opacity = String(next.grain || 0);
+        apply(t);
+        return true;
+      },
       destroy() { ctl.pause(); host.innerHTML = ""; },
     };
     fit();
