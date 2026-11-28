@@ -227,14 +227,6 @@ const colorIndex = computed(() => Math.max(0, BOARD_COLORS.indexOf(props.color))
   background: none;
   color: #607583;
 }
-.board-rail button:hover {
-  background: #e3edf2;
-}
-.board-rail button[aria-pressed="true"] {
-  background: #dce9f0;
-  color: #2f4856;
-  box-shadow: inset 0 0 0 1px #b6cbd6;
-}
 .board-rail-line {
   height: 1px;
   margin: 2px 5px;
@@ -283,21 +275,22 @@ const colorIndex = computed(() => Math.max(0, BOARD_COLORS.indexOf(props.color))
 </style>
 <style>
 /* Workspace palette (see "Workspace palettes" in style.css). */
-html.orvane-themed .board-rail {
+html.orvane-themed .workspace:not(.workspace-wallpaper) .board-rail {
   background: color-mix(in srgb, var(--shell-surface) 92%, transparent);
 }
 html.orvane-themed .board-rail button {
   color: var(--shell-muted);
 }
-html.orvane-themed .board-rail button:hover {
-  background: var(--shell-hover);
-}
-html.orvane-themed .board-rail button[aria-pressed="true"] {
-  background: var(--shell-selected);
-  color: var(--shell-strong);
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--theme-accent) 45%, var(--theme-surface));
-}
 html.orvane-themed .board-rail-line {
   background: var(--shell-line);
+}
+.workspace.wallpaper-dark .board-rail button {
+  color: var(--dock-dark-text);
+}
+.workspace.wallpaper-dark .board-rail button:focus-visible {
+  outline-color: #a9bbc6;
+}
+.workspace.wallpaper-dark .board-rail-line {
+  background: rgb(255 255 255 / 14%);
 }
 </style>

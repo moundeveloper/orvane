@@ -354,9 +354,7 @@ button:hover {
   background: #ecd9d3;
   color: #8a4a3a;
 }
-/* The header controls sit on the same frosted pill on every background,
-   Plain included (owner, 27.11.2026: Plain looked bare next to Image,
-   Video and Code). */
+/* Keep the header pill visible on Plain, where wallpaper tint is inactive. */
 .top-actions {
   position: relative;
   isolation: isolate;
@@ -1327,10 +1325,6 @@ button:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.dock-tab.active {
-  background: #e6edf2;
-  color: #4e6a7d;
-}
 .dock-tab.active:after {
   position: absolute;
   content: "";
@@ -1339,7 +1333,7 @@ button:hover {
   width: 3px;
   height: 3px;
   border-radius: 50%;
-  background: #829caa;
+  background: currentColor;
 }
 .empty-dock-label {
   font-size: 11px;
@@ -1356,12 +1350,6 @@ button:hover {
   background: #e4edf2;
   color: #4f6d80;
   margin-left: 2px;
-}
-.create-app:hover {
-  background: #d8e6ee;
-}
-.dock .selected {
-  background: #e5edf2;
 }
 .agent-composer {
   display: grid;
@@ -1657,6 +1645,9 @@ kbd {
 }
 .workspace-panel .field-help {
   font-size: 10px;
+}
+.workspace-panel .restart-orvane {
+  margin-top: 8px;
 }
 .workspace-action-row {
   display: flex;
@@ -2573,15 +2564,27 @@ kbd {
   backdrop-filter: blur(8px) saturate(120%);
   -webkit-backdrop-filter: blur(8px) saturate(120%);
 }
-/* Approved Terminal Auto tint. Only Terminal uses app-frosted; Plain retains
-   its existing material. Brightness is sampled once per wallpaper source. */
-.workspace-wallpaper .app-surface.app-frosted {
-  background: rgb(247 250 252 / 42%);
+/* The workspace controls and Terminal share the wallpaper glass material. */
+.workspace-wallpaper .top-actions::before,
+.workspace-wallpaper .board-rail,
+.workspace-wallpaper .dock {
+  /* Keep compact labels and icons legible over contrasting app surfaces. */
+  --wallpaper-light-opacity: 76%;
+  --wallpaper-dark-opacity: 72%;
+}
+.workspace-wallpaper .app-surface.app-frosted,
+.workspace-wallpaper .dock,
+.workspace-wallpaper .topbar .top-actions::before,
+.workspace.workspace-wallpaper .board-rail {
+  background: rgb(247 250 252 / var(--wallpaper-light-opacity, 42%));
   backdrop-filter: blur(22px) saturate(140%);
   -webkit-backdrop-filter: blur(22px) saturate(140%);
 }
-.workspace-wallpaper.wallpaper-dark .app-surface.app-frosted {
-  background: rgb(24 36 44 / 46%);
+.workspace-wallpaper.wallpaper-dark .app-surface.app-frosted,
+.workspace-wallpaper.wallpaper-dark .dock,
+.workspace-wallpaper.wallpaper-dark .top-actions::before,
+.workspace-wallpaper.wallpaper-dark .board-rail {
+  background: rgb(24 36 44 / var(--wallpaper-dark-opacity, 46%));
   backdrop-filter: blur(18px) saturate(130%);
   -webkit-backdrop-filter: blur(18px) saturate(130%);
   border-color: rgb(255 255 255 / 14%);
@@ -2707,7 +2710,7 @@ html.orvane-themed :where(.dock, .floating-panel, .select-popover, .status-area:
 html.orvane-themed :where(.floating-panel, .select-popover) :where(h1, h2, h3, .panel-heading) {
   color: var(--shell-strong);
 }
-html.orvane-themed :where(.dock, .floating-panel, .select-popover, .status-area:not(.status-warning)) :where(button:not(:disabled)):hover {
+html.orvane-themed :where(.floating-panel, .select-popover, .status-area:not(.status-warning)) :where(button:not(:disabled)):hover {
   background-color: var(--shell-hover);
 }
 html.orvane-themed :where(.dock, .floating-panel, .select-popover) :where(button, summary):focus-visible {
@@ -2735,19 +2738,31 @@ html.orvane-themed .select-options > button[aria-selected="true"] {
 html.orvane-themed .dock-divider {
   background: var(--shell-line);
 }
-html.orvane-themed .dock .dock-tab.active {
+html.orvane-themed .dock .create-app {
   background: var(--shell-selected);
   color: var(--shell-strong);
 }
-html.orvane-themed .dock .dock-tab.active::after {
-  background: var(--theme-accent);
+.workspace-wallpaper .dock .dock-overflow {
+  background-color: rgb(247 250 252 / 94%);
 }
-html.orvane-themed .dock :is(.selected, .create-app) {
-  background: var(--shell-selected);
-  color: var(--shell-strong);
+.wallpaper-dark .dock .dock-overflow {
+  background-color: rgb(24 36 44 / 94%);
 }
-html.orvane-themed .dock .create-app:hover {
-  background: color-mix(in oklab, var(--theme-accent) 32%, var(--theme-surface));
+.wallpaper-dark .dock :is(.icon-button, .dock-tab, .empty-dock-label) {
+  color: var(--dock-dark-text);
+}
+.wallpaper-dark .dock .dock-logo {
+  filter: brightness(0) invert(0.9);
+}
+.wallpaper-dark .dock-divider {
+  background: rgb(255 255 255 / 14%);
+}
+.workspace.wallpaper-dark .dock .create-app {
+  background: rgb(255 255 255 / 12%);
+  color: var(--dock-dark-text);
+}
+.wallpaper-dark .dock :is(.dock-tab, .icon-button):focus-visible {
+  outline-color: #a9bbc6;
 }
 html.orvane-themed .status-area:not(.status-warning) {
   border-left-color: var(--theme-accent);
@@ -2755,18 +2770,511 @@ html.orvane-themed .status-area:not(.status-warning) {
 html.orvane-themed .status-area:not(.status-warning) .status-icon {
   color: var(--theme-accent);
 }
-/* Top bar pill: same shell surface, text and hover as the dock, on every
-   background type (Plain, Image, Video, Code). */
-html.orvane-themed .top-actions::before {
+/* Use the palette surface for the Plain header pill. */
+html.orvane-themed .workspace:not(.workspace-wallpaper) .top-actions::before {
   border-color: color-mix(in oklab, var(--shell-line) 60%, transparent);
   background: color-mix(in oklab, var(--shell-surface) 90%, transparent);
 }
 html.orvane-themed .top-actions :is(.subtle-button, .icon-button, .field-help) {
   color: var(--shell-muted);
 }
-html.orvane-themed .top-actions :is(.subtle-button, .icon-button):not(.window-close):hover {
-  background-color: var(--shell-hover);
+.wallpaper-dark .topbar .top-actions :is(.subtle-button, .icon-button, .field-help) {
+  color: var(--dock-dark-text);
+}
+.wallpaper-dark .top-actions button:focus-visible {
+  outline-color: #a9bbc6;
+}
+.wallpaper-dark .topbar .top-actions .window-close:hover {
+  color: #8a4a3a;
+}
+.workspace {
+  --dock-hover-fill: #d8e6ee;
+  --dock-hover-text: #273f50;
+  --dock-selected-fill: #c4d8e4;
+  --dock-selected-text: #273f50;
+}
+html.orvane-themed .workspace:not(.workspace-wallpaper) {
+  --dock-hover-fill: var(--shell-hover);
+  --dock-hover-text: var(--shell-strong);
+  --dock-selected-fill: var(--shell-selected);
+  --dock-selected-text: var(--shell-strong);
+}
+.workspace.wallpaper-dark {
+  --dock-dark-text: #dfe8ed;
+  --dock-hover-fill: #4a6271;
+  --dock-hover-text: #f7fafc;
+  --dock-selected-fill: #a9bbc6;
+}
+/* The same Auto tint glass as one variable, for panels that share it
+   (Appearance settings). */
+.workspace.workspace-wallpaper {
+  --wallpaper-glass: rgb(247 250 252 / 76%);
+}
+.workspace.workspace-wallpaper.wallpaper-dark {
+  --wallpaper-glass: rgb(24 36 44 / 72%);
+}
+html.orvane-themed .workspace.workspace-wallpaper {
+  --wallpaper-glass: color-mix(in srgb, var(--shell-surface) 76%, transparent);
+}
+html.orvane-themed .workspace.workspace-wallpaper.wallpaper-dark {
+  --wallpaper-glass: color-mix(in srgb, color-mix(in oklab, var(--theme-accent) 32%, #18242c) 72%, transparent);
+}
+/* Workspace settings panel ("Your workspace") on Auto tint: the dock's glass
+   and the same instant, opaque hover and selected fills. Appearance shares
+   the .workspace-panel class and styles itself (AppearanceSettings.vue). */
+.workspace.workspace-wallpaper .workspace-panel:not(.appearance-settings) {
+  background: var(--wallpaper-glass);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+}
+.workspace-wallpaper .workspace-panel:not(.appearance-settings) :is(button, summary) {
+  transition: none;
+}
+.workspace-wallpaper .workspace-panel:not(.appearance-settings) :is(button:not(:disabled), summary):hover {
+  background: var(--dock-hover-fill);
+  color: var(--dock-hover-text);
+}
+/* Grey details inside a hovered row (e.g. "Sage · Image") take the hover text. */
+.workspace.workspace-wallpaper .workspace-panel:not(.appearance-settings) :is(button:not(:disabled), summary):hover > span {
+  color: inherit;
+}
+/* The panel takes focus when it opens; a key press must not draw the
+   browser's focus ring around the whole panel. */
+.workspace-panel:focus-visible {
+  outline: none;
+}
+.workspace-wallpaper .workspace-panel:not(.appearance-settings)
+  button:is([aria-pressed="true"], [aria-expanded="true"]):is(*, :hover) {
+  background: var(--dock-selected-fill);
+  color: var(--dock-selected-text);
+}
+.workspace.wallpaper-dark .workspace-panel:not(.appearance-settings) {
+  color: var(--dock-dark-text);
+}
+.workspace.wallpaper-dark .workspace-panel:not(.appearance-settings)
+  :is(h1, .subtle-button, .icon-button, .section-line, .shortcut-row, .restore-row, .property, summary, .select-trigger) {
+  color: var(--dock-dark-text);
+}
+.workspace.wallpaper-dark .workspace-panel:not(.appearance-settings)
+  :is(.field-help, .appearance-entry > span, .section-line > span, summary > span, .trace small) {
+  color: color-mix(in oklab, var(--dock-dark-text) 78%, #18242c);
+}
+.workspace.wallpaper-dark .workspace-panel:not(.appearance-settings) .settings-section {
+  border-top-color: rgb(255 255 255 / 14%);
+}
+.workspace.wallpaper-dark .workspace-panel:not(.appearance-settings)
+  :is(.workspace-action-row > button, .shortcut-row > input, .select-trigger, .property > input):not(:hover) {
+  background: rgb(255 255 255 / 10%);
+  color: var(--dock-dark-text);
+}
+.workspace.wallpaper-dark .workspace-panel:not(.appearance-settings) :is(button, summary, input):focus-visible {
+  outline-color: #a9bbc6;
+}
+/* Header panels on Auto tint (Groups, Layouts, Memory, Site memory, Canvas
+   guide): the same glass, hover and selected fills as Your workspace and the
+   dock, palette included, with light text and faint light fields on dark
+   wallpaper. The memory views restyle through their own tokens. */
+.workspace.workspace-wallpaper :is(.groups-panel, .guide-panel) {
+  background: var(--wallpaper-glass);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+}
+.workspace-wallpaper :is(.groups-panel, .guide-panel) :is(button, .group-member) {
+  transition: none;
+}
+.workspace.workspace-wallpaper :is(.groups-panel, .guide-panel)
+  :is(button:not(:disabled), .group-member, .layout-row:not(.current)):hover {
+  background: var(--dock-hover-fill);
+  color: var(--dock-hover-text);
+}
+.workspace.workspace-wallpaper :is(.groups-panel, .guide-panel)
+  :is(button:not(:disabled), .group-member, .layout-row):hover :is(span, small, svg, strong, input:not([type="checkbox"])) {
+  color: inherit;
+}
+.workspace.workspace-wallpaper :is(.groups-panel, .guide-panel)
+  :is(button:is([aria-pressed="true"], [aria-expanded="true"]), .layout-row.current):is(*, :hover) {
+  background: var(--dock-selected-fill);
+  color: var(--dock-selected-text);
+  box-shadow: none;
+}
+.workspace.workspace-wallpaper :is(.groups-panel, .guide-panel)
+  :is(button:is([aria-pressed="true"], [aria-expanded="true"]), .layout-row.current) :is(span, small, svg, input, .layout-switch, .icon-button) {
+  color: inherit;
+}
+.workspace.workspace-wallpaper .groups-panel .layout-row.current :is(.layout-switch, .icon-button):not(:disabled):hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  color: inherit;
+}
+.workspace.workspace-wallpaper .groups-panel .memory {
+  --hover: var(--dock-hover-fill);
+}
+.workspace.workspace-wallpaper .groups-panel .memory :is(.memory-add, .memory-icon:not(.danger)):is(:hover, :focus-visible) {
+  color: var(--dock-hover-text);
+}
+.workspace.workspace-wallpaper .groups-panel .memory :is(.memory-tabs button, .memory-sites button)[aria-pressed="true"] {
+  border-color: transparent;
+  background: var(--dock-selected-fill);
+  color: var(--dock-selected-text);
+}
+.workspace.workspace-wallpaper .groups-panel .memory :is(.memory-primary, .memory-approve, .memory-count) {
+  border-color: var(--dock-selected-fill);
+  color: var(--dock-selected-text);
+}
+.workspace.workspace-wallpaper:not(.wallpaper-dark) .groups-panel .memory {
+  --sub: #4f6574;
+  --faint: #4f6574;
+  --low: var(--shell-field, #f1f5f7);
+  --accent: var(--dock-selected-fill);
+}
+.workspace.workspace-wallpaper:not(.wallpaper-dark) .groups-panel .group-member > small {
+  color: #4f6574;
+}
+/* Dark wallpaper. */
+.workspace.wallpaper-dark :is(.groups-panel, .guide-panel) {
+  --panel-muted: color-mix(in oklab, var(--dock-dark-text) 86%, #18242c);
+  /* The palette's field and focus rules read these. */
+  --shell-field: rgb(255 255 255 / 10%);
+  --shell-hover: rgb(255 255 255 / 16%);
+  --shell-text: var(--dock-dark-text);
+  --shell-focus: #a9bbc6;
+  border-color: rgb(255 255 255 / 14%);
+  color: var(--dock-dark-text);
+}
+.workspace.wallpaper-dark :is(.groups-panel, .guide-panel)
+  :is(h1, .subtle-button, .icon-button, .gesture-row > span, .section-line, .property, .group-member, .select-trigger,
+      .layout-switch, .layout-row input, .layout-name, .property > input) {
+  color: var(--dock-dark-text);
+}
+.workspace.wallpaper-dark :is(.groups-panel, .guide-panel)
+  :is(.field-help, .guide-panel > p, .gesture-row small, .gesture-row > svg, .section-line > span, .group-member > small, .group-member > svg) {
+  color: var(--panel-muted);
+}
+.workspace.wallpaper-dark :is(.groups-panel, .guide-panel) :is(.guide-shortcuts, .group-footer, .settings-section) {
+  border-color: rgb(255 255 255 / 14%);
+}
+.workspace.wallpaper-dark :is(.groups-panel, .guide-panel) :is(kbd, .key-cap) {
+  border-color: rgb(255 255 255 / 22%);
+  background: rgb(255 255 255 / 10%);
+  color: var(--dock-dark-text);
+}
+.workspace.wallpaper-dark :is(.groups-panel, .guide-panel)
+  :is(.layout-name, .property > input, .select-trigger:not(:hover, [aria-expanded="true"])) {
+  background: rgb(255 255 255 / 10%);
+}
+.workspace.wallpaper-dark .groups-panel :is(.layout-row input, .layout-name, .property > input):focus {
+  background: rgb(255 255 255 / 16%);
+}
+.workspace.wallpaper-dark .groups-panel :is(input, textarea) {
+  caret-color: var(--dock-dark-text);
+}
+.workspace.wallpaper-dark .groups-panel :is(input, textarea)::placeholder {
+  color: var(--panel-muted);
+}
+.workspace.wallpaper-dark :is(.groups-panel, .guide-panel) :is(button, input, .select-trigger):focus-visible {
+  outline-color: #a9bbc6;
+}
+.workspace.wallpaper-dark .groups-panel .memory {
+  --ink: var(--dock-dark-text);
+  --sub: var(--panel-muted);
+  --faint: color-mix(in oklab, var(--dock-dark-text) 82%, #18242c);
+  --line: rgb(255 255 255 / 20%);
+  --soft: rgb(255 255 255 / 14%);
+  --low: rgb(255 255 255 / 10%);
+  --surface: rgb(255 255 255 / 16%);
+  --accent: var(--dock-selected-fill);
+}
+.workspace.wallpaper-dark .groups-panel .memory :is(.memory-error, .memory-icon.danger, .memory-actions .danger, .memory-badge.bad) {
+  color: #f0a59a;
+}
+.workspace.wallpaper-dark .groups-panel .memory .memory-badge.warn {
+  border-color: rgb(226 191 134 / 50%);
+  color: #e2bf86;
+}
+.workspace.wallpaper-dark .groups-panel .memory :is(input, textarea) {
+  caret-color: var(--dock-dark-text);
+}
+/* With a palette, the Auto tint glass of the dock, header pill and board
+   tools takes the palette's colour (Terminal keeps its neutral glass). */
+html.orvane-themed .workspace-wallpaper .dock,
+html.orvane-themed .workspace-wallpaper .topbar .top-actions::before,
+html.orvane-themed .workspace-wallpaper .board-rail {
+  background: color-mix(in srgb, var(--shell-surface) var(--wallpaper-light-opacity), transparent);
+}
+html.orvane-themed .workspace-wallpaper.wallpaper-dark .dock,
+html.orvane-themed .workspace-wallpaper.wallpaper-dark .topbar .top-actions::before,
+html.orvane-themed .workspace-wallpaper.wallpaper-dark .board-rail {
+  background: color-mix(in srgb, color-mix(in oklab, var(--theme-accent) 32%, #18242c) var(--wallpaper-dark-opacity), transparent);
+}
+html.orvane-themed .workspace-wallpaper .dock .dock-overflow {
+  background-color: color-mix(in srgb, var(--shell-surface) 94%, transparent);
+}
+html.orvane-themed .workspace-wallpaper.wallpaper-dark .dock .dock-overflow {
+  background-color: color-mix(in srgb, color-mix(in oklab, var(--theme-accent) 32%, #18242c) 94%, transparent);
+}
+/* Palette fills over wallpaper: opaque, from the palette's own colours. The
+   light tint uses the same hover/selected as Plain; the dark tint mixes the
+   palette accent toward the dark and light glass (for Orvane's own accent
+   this lands on the #4a6271 / #a9bbc6 above). */
+html.orvane-themed .workspace.workspace-wallpaper {
+  --dock-hover-fill: var(--shell-hover);
+  --dock-hover-text: var(--shell-strong);
+  --dock-selected-fill: var(--shell-selected);
+  --dock-selected-text: var(--shell-strong);
+}
+html.orvane-themed .workspace.wallpaper-dark {
+  --dock-dark-text: oklch(from var(--theme-text) 0.92 min(c, 0.035) h);
+  --dock-hover-fill: color-mix(in oklab, var(--theme-accent) 62%, #18242c);
+  --dock-hover-text: oklch(from var(--theme-text) 0.96 min(c, 0.035) h);
+  --dock-selected-fill: color-mix(in oklab, var(--theme-accent) 55%, #f7fafc);
+  --dock-selected-text: oklch(from var(--theme-text) min(l, 0.32) c h);
+}
+.workspace :is(.dock, .topbar .top-actions, .board-rail) button {
+  /* Fading from transparent makes the hover color depend on what is behind it. */
+  transition: none;
+}
+.workspace :is(.dock, .topbar .top-actions, .board-rail)
+  button:hover:not(:disabled, .window-close) {
+  background: var(--dock-hover-fill);
+  color: var(--dock-hover-text);
+}
+/* Selected wins over hover, so a just-picked tool still reads as selected
+   while the pointer is on it. */
+.workspace :is(.dock, .topbar .top-actions, .board-rail)
+  button:is(.active, .selected, [aria-expanded="true"], [aria-pressed="true"]):is(*, :hover) {
+  background: var(--dock-selected-fill);
+  color: var(--dock-selected-text);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 48%, transparent);
 }
 html.orvane-themed .memory-pending {
   background: var(--theme-run);
+}
+
+/* Your workspace: New app tiles with search, Tools rows and the Backup and
+   recovery box (UI Maker workspace-panel-new-app v4). Palettes recolour
+   through the --shell-* variables; without one the mock's values apply. */
+.workspace-panel .new-app {
+  margin: 8px 0 4px;
+  padding: 10px 0 6px;
+  border-top: 1px solid var(--shell-line, #e3eaee);
+  border-bottom: 1px solid var(--shell-line, #e3eaee);
+}
+.workspace-panel :is(.new-app-heading, .ws-heading) {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--shell-faint, #7d919d);
+}
+.workspace-panel .new-app-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 2px 7px;
+}
+.workspace-panel .new-app-heading > span:last-child {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 400;
+}
+.workspace-panel .ws-heading {
+  margin: 12px 2px 4px;
+}
+.workspace-panel :is(.new-app-heading, .new-app-search) kbd {
+  min-width: 0;
+  height: auto;
+  padding: 0 4px;
+  border: 1px solid var(--shell-line, #dce5ea);
+  border-radius: 4px;
+  background: var(--shell-field, #f4f7f9);
+  color: var(--shell-faint, #7d919d);
+  font: 10px/15px "Cascadia Code", Consolas, monospace;
+}
+.workspace-panel .new-app-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  margin: 0 0 6px;
+  padding: 0 9px;
+  border: 1px solid var(--shell-line, #dde6eb);
+  border-radius: 7px;
+  background: var(--shell-surface, #fff);
+  color: var(--shell-faint, #7d919d);
+}
+.workspace-panel .new-app-search:focus-within {
+  border-color: var(--shell-focus, #6f8998);
+}
+.workspace-panel .new-app-search > kbd {
+  flex: none;
+}
+.workspace-panel .new-app-search > input:not([type="checkbox"]):not([type="range"]):not([type="color"]):not([type="file"]),
+html.orvane-themed .workspace-panel .new-app-search > input:not([type="checkbox"]):not([type="range"]):not([type="color"]):not([type="file"]) {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 12px;
+  color: var(--shell-strong, #273f50);
+}
+.workspace-panel .new-app-search > input::placeholder {
+  color: var(--shell-faint, #7d919d);
+}
+.workspace-panel .new-app-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+.workspace-panel .new-app-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 64px;
+  padding: 6px 4px;
+  border-radius: 8px;
+  color: var(--shell-text, #455968);
+  font-size: 11.5px;
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+}
+.workspace-panel .new-app-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--shell-line, #dde6eb);
+  border-radius: 8px;
+  background: var(--shell-surface, #fff);
+  color: var(--shell-strong, #365f78);
+}
+.workspace-panel .new-app-tile:not(:disabled):hover {
+  background: var(--shell-hover, #e7eef2);
+  color: var(--shell-strong, #273f50);
+}
+.workspace-panel .new-app-tile.active {
+  background: var(--shell-selected, #dfe9ef);
+  color: var(--shell-strong, #273f50);
+}
+.workspace-panel .new-app-tile.active .new-app-icon {
+  border-color: #365f78;
+  background: #365f78;
+  color: #fff;
+}
+.workspace-panel .new-app-empty {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 18px 8px;
+  font-size: 12px;
+  color: var(--shell-faint, #7d919d);
+  text-align: center;
+}
+.workspace-panel .ws-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--shell-text, #455968);
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+}
+.workspace-panel .ws-row > svg:first-child {
+  color: var(--shell-strong, #365f78);
+}
+.workspace-panel .ws-row > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.workspace-panel .ws-row > .ws-go {
+  color: var(--shell-faint, #7d919d);
+}
+.workspace-panel .ws-row:not(:disabled):hover {
+  background: var(--shell-hover, #e7eef2);
+  color: var(--shell-strong, #273f50);
+}
+.workspace-panel .ws-row:not(:disabled):hover > .ws-go {
+  color: inherit;
+}
+.workspace-panel .ws-box {
+  margin-top: 2px;
+  padding: 8px;
+  border: 1px solid var(--shell-line, #e3eaee);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--shell-surface, #fff) 55%, transparent);
+}
+.workspace-panel .ws-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.workspace-panel .ws-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 30px;
+  border: 1px solid var(--shell-line, #dde6eb);
+  border-radius: 7px;
+  background: var(--shell-surface, #fff);
+  color: var(--shell-strong, #273f50);
+  font-size: 12px;
+}
+.workspace-panel .ws-button > svg {
+  color: var(--shell-strong, #365f78);
+}
+.workspace-panel .ws-button:not(:disabled):hover {
+  background: var(--shell-hover, #e7eef2);
+}
+.workspace-panel .ws-box > .ws-box-help {
+  margin: 7px 2px 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--shell-faint, #7d919d);
+}
+.workspace-panel .ws-box > hr {
+  margin: 0 0 4px;
+  border: 0;
+  border-top: 1px solid var(--shell-line, #e3eaee);
+}
+/* Auto tint: tiles and rows take the dock's hover (shared rule) and its
+   selected fill; on dark wallpapers every new part uses the light text. */
+.workspace-wallpaper .workspace-panel:not(.appearance-settings) .new-app-tile.active:is(*, :hover) {
+  background: var(--dock-selected-fill);
+  color: var(--dock-selected-text);
+}
+.workspace.wallpaper-dark .workspace-panel:not(.appearance-settings) :is(.new-app-tile, .ws-row, .ws-button, .new-app-icon, .ws-row > svg:first-child, .ws-button > svg) {
+  color: var(--dock-dark-text);
+}
+.workspace.wallpaper-dark .workspace-panel:not(.appearance-settings) .new-app-search > input:not([type="checkbox"]):not([type="range"]):not([type="color"]):not([type="file"]) {
+  color: var(--dock-dark-text);
+}
+.workspace.wallpaper-dark .workspace-panel:not(.appearance-settings) :is(.new-app-heading, .ws-heading, .new-app-empty, .new-app-search, .ws-row > .ws-go, .ws-box > .ws-box-help),
+.workspace.wallpaper-dark .workspace-panel:not(.appearance-settings) .new-app-search > input::placeholder,
+.workspace.wallpaper-dark .workspace-panel:not(.appearance-settings) :is(.new-app-heading, .new-app-search) kbd {
+  color: color-mix(in oklab, var(--dock-dark-text) 78%, #18242c);
+}
+.workspace.wallpaper-dark .workspace-panel:not(.appearance-settings) :is(.new-app-icon, .new-app-search, .ws-box, .ws-button:not(:hover), .new-app-heading kbd, .new-app-search kbd) {
+  border-color: rgb(255 255 255 / 16%);
+  background: rgb(255 255 255 / 8%);
+}
+.workspace.wallpaper-dark .workspace-panel:not(.appearance-settings) :is(.new-app, .ws-box > hr) {
+  border-color: rgb(255 255 255 / 14%);
+}
+.workspace.wallpaper-dark .workspace-panel:not(.appearance-settings) .new-app-tile.active .new-app-icon {
+  border-color: #365f78;
+  background: #365f78;
+  color: #fff;
+}
+.workspace-wallpaper .workspace-panel:not(.appearance-settings) :is(.new-app-tile:not(.active), .ws-row, .ws-button):not(:disabled):hover :is(.new-app-icon, svg) {
+  color: inherit;
 }

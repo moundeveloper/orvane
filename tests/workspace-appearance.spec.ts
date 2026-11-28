@@ -37,7 +37,7 @@ test("the canvas dot grid is only available on Plain backgrounds", async ({ page
   await expect(dots).toHaveCount(0);
 });
 
-test("header controls sit on the same frosted pill on every background", async ({ page }) => {
+test("header controls retain their pill on Plain and use light frost on light wallpapers", async ({ page }) => {
   await page.goto("/", { waitUntil: "domcontentloaded" });
   // The top-left wordmark and the full-width header frost band are gone.
   await expect(page.locator(".topbar .wordmark, .topbar-frost")).toHaveCount(0);
@@ -46,14 +46,14 @@ test("header controls sit on the same frosted pill on every background", async (
   const backdrop = (cluster: typeof actions) =>
     cluster.evaluate((node) => getComputedStyle(node, "::before").backgroundColor);
   const opaqueFrost = /^rgba\(247, 250, 252, 0\.(?:898|9)\)$/;
-  // Plain used to leave the cluster bare; it now matches Image, Video and Code.
+  const lightFrost = "rgba(247, 250, 252, 0.76)";
   expect(await backdrop(actions)).toMatch(opaqueFrost);
   const panel = await openAppearance(page);
   await panel.getByRole("radio", { name: "Video", exact: true }).click();
-  await expect.poll(() => backdrop(actions)).toMatch(opaqueFrost);
+  await expect.poll(() => backdrop(actions)).toBe(lightFrost);
   await expect(page.getByRole("button", { name: "App groups" })).toHaveCSS("color", "rgb(69, 89, 104)");
   await panel.getByRole("radio", { name: "Code", exact: true }).click();
-  await expect.poll(() => backdrop(actions)).toMatch(opaqueFrost);
+  await expect.poll(() => backdrop(actions)).toBe(lightFrost);
   await panel.getByRole("radio", { name: "Plain", exact: true }).click();
   await expect.poll(() => backdrop(actions)).toMatch(opaqueFrost);
   await panel.getByRole("radio", { name: "Video", exact: true }).click();

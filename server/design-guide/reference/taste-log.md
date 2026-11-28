@@ -117,3 +117,22 @@ Quotes are the owner's own words (typos kept out). Newest last. Add to this file
 ## Canvas dot grid (27.11.2026)
 
 - Show the canvas dot grid only with a Plain background. Image, Video, and Code animation backgrounds have no grid overlay.
+
+## Workspace dock Auto tint (27.11.2026)
+
+- Apply Terminal's wallpaper Auto tint to the bottom app dock, the header controls, and the left board tools. Use the same instant, opaque hover fill across all three and one stronger selected treatment that stays visible under the pointer and after it leaves.
+- With a palette on Image and Video backgrounds (Auto tint), the dock, header pill and board tools follow the palette completely: the bar glass, hover and selected fills, and text, on light and dark wallpapers alike. The Orvane palette keeps the neutral Terminal glass.
+- The dock grows to fit its tabs before moving extras into the ⋯ menu; a tab is never cut off.
+- The Appearance settings and Your workspace panels follow the same Auto tint: the same palette glass as the dock, the same hover and selected fills, and light text on dark wallpapers.
+- AI launcher: rejected a glass frame with opaque folder and composer cards stacked inside ("so ugly"). Picked "One glass" (UI Maker theme-settings r3): the whole launcher is the dock's Auto tint glass, the folder row and composer are faint fields on it, light text on dark wallpaper, and a clearly readable placeholder.
+
+## AI launcher popups on Auto tint (28.11.2026)
+
+- Every menu and popup the launcher opens (provider, model, effort, usage, context, account chip, account picker, the chat's ⋯ menu, Continue picker) uses one style: dark glass with light text over a dark wallpaper, light over a light one, and the same hover fill and text as the launcher. One popup that looks different ("why does it have a different theme than the other drop downs") counts as a bug.
+- Hover check means every palette (Orvane, Sage, Sand, Harbor, Heather) on Plain, light and dark wallpaper, with the text inside a hovered control (hex codes, details, key hints) readable on the fill.
+- Colour rows in Appearance: the hover fill has breathing room on both sides (it was "too low on the x axis").
+
+## Your workspace: New app section (28.11.2026)
+
+- Picked "Tile grid" (UI Maker workspace-panel-new-app r1) over Grouped list, Filter list and Even chips: the twelve Create buttons become a 3-column grid of icon tiles under a small "New app" label, without the word "Create". Then asked for a Search apps field on it (v3).
+- The loose wrap of actions below it (Recover, Edit action wheel, Action library, Custom tools, Restore, Canvas rewind, backups) should also be redesigned ("improve this section with better variations"); round r2 is open.

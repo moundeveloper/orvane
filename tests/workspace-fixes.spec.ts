@@ -205,6 +205,57 @@ test("dock overflow opens, closes with Escape and selects an app", async ({
   ).toBeVisible();
 });
 
+test("a dock tab with the agent status dot moves to More apps instead of being cut off", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const workspace = emptyWorkspace();
+  workspace.apps = Array.from({ length: 8 }, (_, index) => ({
+    id: `dock-${index}`,
+    name: index === 3 ? "Agent sessions" : `Workspace app ${index}`,
+    icon: "app",
+    x: 300 + index * 500,
+    y: 200,
+    width: 300,
+    height: 200,
+    blocks: index === 3 ? [makeBlock("claude")] : [],
+    archived: false,
+    group: "",
+    exposed: false,
+    accent: "#6f8998",
+    padding: 24,
+    gap: 12,
+    radius: 8,
+  }));
+  await page.route("**/__orvane/agents/runs", (route) =>
+    route.fulfill({
+      json: { runs: [{ id: "run-dot", status: "running", title: "Dot", startedAt: Date.now() }] },
+    }),
+  );
+  await page.addInitScript((data) => {
+    localStorage.setItem("orvane.examples.v1", "installed");
+    localStorage.setItem("orvane.workspace.v1", JSON.stringify(data));
+  }, workspace);
+  await page.setViewportSize({ width: 1200, height: 650 });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  const agentTab = page.locator(".dock-primary .dock-tab", { hasText: "Agent sessions" });
+  await expect(agentTab.locator(".agent-dock-dot")).toHaveCount(1);
+  // Sweep widths: whichever tab ends the row must fit, never sit clipped.
+  for (let width = 700; width <= 1100; width += 3) {
+    await page.setViewportSize({ width, height: 650 });
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const clipped = await page.evaluate(() => {
+      const strip = document.querySelector(".dock-tabs")!.getBoundingClientRect();
+      const more = document.querySelector<HTMLElement>(".dock-overflow-trigger")!;
+      const limit = more.offsetParent ? more.getBoundingClientRect().left : strip.right;
+      return [...document.querySelectorAll(".dock-primary .dock-tab")]
+        .filter((tab) => tab.getBoundingClientRect().right > limit + 0.5)
+        .map((tab) => tab.textContent!.trim());
+    });
+    expect(clipped, `window width ${width}`).toEqual([]);
+  }
+});
+
 test("sticky note shortcut focuses at the pointer and saves into Notes", async ({
   page,
 }) => {

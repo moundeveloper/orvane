@@ -1155,8 +1155,11 @@ const presetStyle = (palette: WorkspaceTheme["palette"]): CSSProperties => ({
   align-items: center;
   justify-content: space-between;
   min-height: 30px;
-  width: 100%;
-  padding: 0 4px 0 2px;
+  /* The hover fill reaches 8px past the text on both sides; the text stays
+     aligned with the rest of the panel. */
+  width: calc(100% + 12px);
+  margin-inline: -6px;
+  padding: 0 8px;
   border-radius: 6px;
   font-size: 11.5px;
   color: var(--appearance-text);
@@ -1729,4 +1732,106 @@ html.orvane-themed .theme-range-track::after {
 html.orvane-themed .theme-switch:not([aria-checked="true"]) {
   background: color-mix(in oklab, var(--theme-text) 20%, var(--theme-surface));
 }
+
+/* Auto tint (Image, Video and Code backgrounds): the panel uses the dock's
+   wallpaper glass and the same instant, opaque hover and selected fills
+   (--wallpaper-glass and --dock-* in style.css), palette included. */
+.workspace.workspace-wallpaper .appearance-settings {
+  --appearance-hover: var(--dock-hover-fill);
+  --appearance-selected: var(--dock-selected-fill);
+  background: var(--wallpaper-glass);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+}
+.workspace-wallpaper .appearance-settings :is(button, .theme-preset, .theme-thumbnail, .theme-token) {
+  transition: none;
+}
+.workspace-wallpaper .appearance-settings :is(.appearance-icon, .theme-preset, .theme-token, .theme-thumbnail, .theme-action:not(.primary),
+    .theme-background-types button:not([aria-checked="true"]), .theme-preset-steps button):hover:not(:disabled) {
+  background: var(--dock-hover-fill);
+  color: var(--dock-hover-text);
+}
+/* Everything inside a hovered control (hex codes, file details, key hints,
+   the local file's icon) takes the hover text, so it reads on the fill. */
+.workspace-wallpaper .appearance-settings :is(.theme-token, .theme-thumbnail, .theme-action:not(.primary), .theme-preset-steps button):hover:not(:disabled)
+  :is(.theme-token > span, .theme-thumbnail-name, .theme-thumbnail-detail, kbd, .theme-thumbnail-picture.local) {
+  color: inherit;
+}
+.workspace-wallpaper .appearance-settings .theme-background-types button:not([aria-checked="true"]) {
+  color: var(--appearance-text);
+}
+.workspace-wallpaper .appearance-settings :is(.theme-action:not(.primary), .theme-preset-steps button):hover:not(:disabled) kbd {
+  border-color: color-mix(in srgb, currentColor 30%, transparent);
+  background: transparent;
+}
+/* Apply's key hint sits on the Working colour: it uses Apply's own text. */
+.workspace-wallpaper .appearance-settings .theme-action.primary kbd {
+  border-color: color-mix(in srgb, currentColor 35%, transparent);
+  background: transparent;
+  color: inherit;
+}
+/* The local file's tile (a video has no poster, only an icon): when it is
+   the chosen background its picture box and icon follow the selected text,
+   so the box stays visible on the selected fill. */
+.workspace-wallpaper .appearance-settings .theme-thumbnail[aria-checked="true"] .theme-thumbnail-picture.local {
+  background: color-mix(in srgb, var(--dock-selected-text) 10%, transparent);
+  color: var(--dock-selected-text);
+}
+/* Light glass: grey details at the readable muted grey. */
+.workspace.workspace-wallpaper:not(.wallpaper-dark) .appearance-settings {
+  --appearance-faint: var(--appearance-muted);
+}
+/* The panel itself takes focus when it opens; a key press (Shift) must not
+   draw the browser's focus ring around the whole panel. */
+.appearance-settings:focus-visible {
+  outline: none;
+}
+.workspace-wallpaper .appearance-settings :is(.theme-preset, .theme-thumbnail)[aria-checked="true"]:is(*, :hover) {
+  background: var(--dock-selected-fill);
+  color: var(--dock-selected-text);
+}
+.workspace-wallpaper .appearance-settings :is(.theme-preset, .theme-thumbnail)[aria-checked="true"] :is(.theme-thumbnail-name, .theme-thumbnail-detail) {
+  color: inherit;
+}
+.workspace-wallpaper .appearance-settings .theme-background-types button[aria-checked="true"] {
+  background: var(--dock-selected-fill);
+  color: var(--dock-selected-text);
+}
+
+/* Dark wallpaper: light, palette-following text and faint light fields on the
+   smoked glass, like the dock. */
+.workspace.wallpaper-dark .appearance-settings {
+  --appearance-text: var(--dock-dark-text);
+  --appearance-strong: var(--dock-hover-text);
+  --appearance-muted: color-mix(in oklab, var(--dock-dark-text) 86%, #18242c);
+  --appearance-faint: color-mix(in oklab, var(--dock-dark-text) 82%, #18242c);
+  --appearance-line: rgb(255 255 255 / 14%);
+  --appearance-border: rgb(255 255 255 / 20%);
+  --appearance-pop: rgb(255 255 255 / 22%);
+  --appearance-outline: var(--dock-selected-fill);
+  border-color: rgb(255 255 255 / 14%);
+}
+.workspace.wallpaper-dark .appearance-settings :is(.appearance-icon, .appearance-help, .appearance-section-heading) {
+  color: var(--appearance-muted);
+}
+.workspace.wallpaper-dark .appearance-settings :is(.theme-background-types, .theme-range-track, .theme-thumbnail-picture, .theme-code, .theme-action:not(.primary), kbd) {
+  background: rgb(255 255 255 / 10%);
+}
+.workspace.wallpaper-dark .appearance-settings kbd {
+  border-color: rgb(255 255 255 / 22%);
+  color: var(--appearance-text);
+}
+.workspace.wallpaper-dark .appearance-settings .theme-background-types button:not([aria-checked="true"]) {
+  color: var(--appearance-text);
+}
+.workspace.wallpaper-dark .appearance-settings .theme-switch:not([aria-checked="true"]) {
+  background: rgb(255 255 255 / 22%);
+}
+.workspace.wallpaper-dark .appearance-settings .color-swatch {
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 28%);
+}
+.workspace.wallpaper-dark .appearance-settings .theme-contrast { color: #a9cdb3; }
+.workspace.wallpaper-dark .appearance-settings .theme-contrast svg { color: #a9cdb3; }
+.workspace.wallpaper-dark .appearance-settings :is(.theme-contrast.low, .theme-contrast.low svg) { color: #e2bf86; }
+.workspace.wallpaper-dark .appearance-settings .appearance-error { color: #f0a59a; }
 </style>

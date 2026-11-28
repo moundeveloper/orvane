@@ -1139,6 +1139,84 @@ const toolApps = {
   "flow-tests": { name: "Test runs", icon: "video", width: 1040, height: 620 },
   terminal: { name: "Terminal", icon: "terminal", width: 940, height: 560 },
 };
+// Your workspace → New app: one tile per app kind, filtered by the search
+// field. Arrow keys move the highlight, Enter creates it, / focuses search.
+const newAppTiles: {
+  kind: keyof typeof toolApps;
+  label: string;
+  short?: string;
+  icon: string;
+  hint: string;
+}[] = [
+  { kind: "git", label: "Git viewer", icon: "git", hint: "Status, history and diffs" },
+  { kind: "projects", label: "Projects Hub", icon: "folder", hint: "Repositories and worktrees" },
+  { kind: "notes", label: "Notes", icon: "text", hint: "Pages and blocks" },
+  { kind: "uimaker", label: "UI Maker", icon: "edit", hint: "Briefs and Lab variants" },
+  { kind: "browser", label: "Browser", icon: "globe", hint: "Web pages, live clips" },
+  { kind: "netsuite", label: "NetSuite app", icon: "database", hint: "Accounts, queries, SuiteScript" },
+  { kind: "certificates", label: "Certificate manager", short: "Certificates", icon: "key", hint: "Local certificates" },
+  { kind: "claude", label: "Agent sessions", icon: "agent-sessions", hint: "Claude Code and Codex" },
+  { kind: "files", label: "File Explorer", icon: "folder-open", hint: "Browse a folder" },
+  { kind: "calendar", label: "Calendar", icon: "calendar", hint: "Days and scheduled triggers" },
+  { kind: "flow-tests", label: "Test runs", icon: "video", hint: "Recorded flow tests" },
+  { kind: "terminal", label: "Terminal", icon: "terminal", hint: "PowerShell in a folder" },
+];
+const newAppQuery = ref("");
+const newAppActive = ref(-1);
+const newAppSearch = ref<HTMLInputElement>();
+const newAppMatches = computed(() => {
+  const query = newAppQuery.value.trim().toLowerCase();
+  if (!query) return newAppTiles;
+  return newAppTiles.filter((tile) =>
+    `${tile.label} ${tile.short ?? ""} ${tile.hint}`.toLowerCase().includes(query),
+  );
+});
+watch(newAppQuery, (query) => {
+  newAppActive.value = query.trim() ? 0 : -1;
+});
+watch(panel, (value) => {
+  if (value === "workspace") return;
+  newAppQuery.value = "";
+  newAppActive.value = -1;
+});
+function newAppKeys(e: KeyboardEvent) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const target = e.target instanceof HTMLElement ? e.target : undefined;
+  const inSearch = !!target && target === newAppSearch.value;
+  const tile = target?.closest(".new-app-tile");
+  if (e.key === "/" && !typing(e.target)) {
+    e.preventDefault();
+    newAppSearch.value?.focus();
+    newAppSearch.value?.select();
+    return;
+  }
+  if (!inSearch && !tile) return;
+  const list = newAppMatches.value;
+  if (inSearch && e.key === "Escape" && newAppQuery.value) {
+    e.preventDefault();
+    newAppQuery.value = "";
+    return;
+  }
+  if (inSearch && e.key === "Enter") {
+    const pick = list[Math.max(0, newAppActive.value)];
+    e.preventDefault();
+    if (pick) createGitViewer(pick.kind);
+    return;
+  }
+  const step = ({ ArrowRight: 1, ArrowLeft: -1, ArrowDown: 3, ArrowUp: -3 } as Record<string, number>)[e.key];
+  // Left and Right keep moving the caret inside the search field.
+  if (!step || !list.length || (inSearch && Math.abs(step) === 1)) return;
+  e.preventDefault();
+  const next =
+    newAppActive.value < 0
+      ? 0
+      : Math.max(0, Math.min(list.length - 1, newAppActive.value + step));
+  newAppActive.value = next;
+  if (!inSearch)
+    (e.currentTarget as HTMLElement)
+      .querySelectorAll<HTMLElement>(".new-app-tile")
+      [next]?.focus();
+}
 function createGitViewer(kind: keyof typeof toolApps = "git", value?: string) {
   if (!canEdit.value || importBusy.value) return;
   const appId = uid();
@@ -5207,6 +5285,7 @@ onBeforeUnmount(() => {
         <button
           class="subtle-button"
           aria-label="App groups"
+          :aria-expanded="panel === 'groups'"
           @click="panel === 'groups' ? (panel = null) : openGroups()"
         >
           <Icon name="layers" :size="14" /><span>Groups</span>
@@ -5214,6 +5293,7 @@ onBeforeUnmount(() => {
         <button
           class="subtle-button"
           aria-label="Layouts"
+          :aria-expanded="panel === 'layouts'"
           @click="panel === 'layouts' ? (panel = null) : openLayouts()"
         >
           <Icon name="app" :size="14" /><span>{{
@@ -5223,6 +5303,7 @@ onBeforeUnmount(() => {
         <button
           class="subtle-button"
           aria-label="Memory"
+          :aria-expanded="panel === 'memory'"
           @click="panel = panel === 'memory' ? null : 'memory'"
         >
           <Icon name="library" :size="14" /><span>Memory</span
@@ -5231,6 +5312,7 @@ onBeforeUnmount(() => {
         <button
           class="subtle-button"
           aria-label="Site memory"
+          :aria-expanded="panel === 'site-memory'"
           @click="panel = panel === 'site-memory' ? null : 'site-memory'"
         >
           <Icon name="globe" :size="14" /><span>Site memory</span
@@ -5239,6 +5321,7 @@ onBeforeUnmount(() => {
         <span v-if="ready && !canEdit" class="field-help">Read-only tab</span>
         <button
           class="subtle-button"
+          :aria-expanded="panel === 'help'"
           @click="panel = panel === 'help' ? null : 'help'"
         >
           <Icon name="help" :size="14" /><span>Canvas guide</span></button
@@ -5246,6 +5329,7 @@ onBeforeUnmount(() => {
           class="icon-button workspace-options"
           ref="optionsButton"
           aria-label="Workspace options"
+          :aria-expanded="panel === 'workspace'"
           @click="panel = panel === 'workspace' ? null : 'workspace'"
         >
           <Icon name="settings" /></button
@@ -5667,6 +5751,7 @@ onBeforeUnmount(() => {
       v-motion="{ kind: 'popover' }"
       aria-label="Workspace settings"
       @pointerdown.stop
+      @keydown="newAppKeys"
     >
       <div class="panel-heading">
         <h1>Your workspace</h1>
@@ -5684,138 +5769,103 @@ onBeforeUnmount(() => {
       <button class="subtle-button" @click="openInbox">
         <Icon name="archive" :size="14" />Workspace inbox
       </button>
+      <div class="new-app" role="group" aria-label="New app">
+        <div class="new-app-heading">
+          <span>New app</span>
+          <span><kbd>←</kbd> <kbd>→</kbd> <kbd>Enter</kbd></span>
+        </div>
+        <label class="new-app-search">
+          <Icon name="search" :size="14" />
+          <input
+            ref="newAppSearch"
+            v-model="newAppQuery"
+            placeholder="Search apps…"
+            aria-label="Search apps"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <kbd>/</kbd>
+        </label>
+        <div class="new-app-tiles">
+          <button
+            v-for="(tile, index) in newAppMatches"
+            :key="tile.kind"
+            type="button"
+            class="new-app-tile"
+            :class="{ active: index === newAppActive }"
+            :aria-label="`Create ${tile.label}`"
+            :title="`Create ${tile.label}`"
+            :disabled="!canEdit || importBusy"
+            @focus="newAppActive = index"
+            @click="createGitViewer(tile.kind)"
+          >
+            <span class="new-app-icon"><Icon :name="tile.icon" :size="14" /></span>{{ tile.short ?? tile.label }}
+          </button>
+          <p v-if="!newAppMatches.length" class="new-app-empty">
+            No app called “{{ newAppQuery.trim() }}”
+          </p>
+        </div>
+      </div>
+      <div class="ws-heading">Tools</div>
       <button
-        class="subtle-button"
-        :disabled="!canEdit || importBusy"
-        @click="createGitViewer()"
-      >
-        <Icon name="git" :size="14" />Create Git viewer
-      </button>
-      <button
-        class="subtle-button"
-        :disabled="!canEdit || importBusy"
-        @click="createGitViewer('projects')"
-      >
-        <Icon name="folder" :size="14" />Create Projects Hub
-      </button>
-      <button
-        class="subtle-button"
-        :disabled="!canEdit || importBusy"
-        @click="createGitViewer('notes')"
-      >
-        <Icon name="text" :size="14" />Create Notes
-      </button>
-      <button
-        class="subtle-button"
-        :disabled="!canEdit || importBusy"
-        @click="createGitViewer('uimaker')"
-      >
-        <Icon name="edit" :size="14" />Create UI Maker
-      </button>
-      <button
-        class="subtle-button"
-        :disabled="!canEdit || importBusy"
-        @click="createGitViewer('browser')"
-      >
-        <Icon name="globe" :size="14" />Create Browser
-      </button>
-      <button
-        class="subtle-button"
-        :disabled="!canEdit || importBusy"
-        @click="createGitViewer('netsuite')"
-      >
-        <Icon name="globe" :size="14" />Create NetSuite app
-      </button>
-      <button
-        class="subtle-button"
-        :disabled="!canEdit || importBusy"
-        @click="createGitViewer('certificates')"
-      >
-        <Icon name="key" :size="14" />Create Certificate manager
-      </button>
-      <button class="subtle-button" :disabled="!canEdit || importBusy" @click="createGitViewer('claude')">
-        <Icon name="agent-sessions" :size="14" />Create Agent sessions
-      </button>
-      <button
-        class="subtle-button"
-        :disabled="!canEdit || importBusy"
-        @click="createGitViewer('files')"
-      >
-        <Icon name="folder-open" :size="14" />Create File Explorer
-      </button>
-      <button
-        class="subtle-button"
-        :disabled="!canEdit || importBusy"
-        @click="createGitViewer('calendar')"
-      >
-        <Icon name="calendar" :size="14" />Create Calendar
-      </button>
-      <button
-        class="subtle-button"
-        :disabled="!canEdit || importBusy"
-        @click="createGitViewer('flow-tests')"
-      >
-        <Icon name="video" :size="14" />Create Test runs
-      </button>
-      <button
-        class="subtle-button"
-        :disabled="!canEdit || importBusy"
-        @click="createGitViewer('terminal')"
-      >
-        <Icon name="terminal" :size="14" />Create Terminal
-      </button>
-      <button
-        class="subtle-button"
-        :disabled="!canEdit || importBusy"
-        @click="recoverBrowserWorkspace"
-      >
-        Recover earlier browser workspace
-      </button>
-      <button
-        class="subtle-button"
-        @click="openWheelConfig($event.currentTarget as HTMLElement, true)"
-      >
-        Edit action wheel
-      </button>
-      <button
-        class="subtle-button"
+        class="ws-row"
         @click="openActionStudio('', '', $event.currentTarget as HTMLElement)"
       >
-        <Icon name="workflow" :size="14" />Action library
-      </button>
-      <button class="subtle-button" @click="openCustomTools">
-        <Icon name="code" :size="14" />Custom tools
+        <Icon name="workflow" :size="14" /><span>Action library</span><Icon class="ws-go" name="right" :size="12" />
       </button>
       <button
-        class="subtle-button"
-        @click="restoreSnapshot"
-        :disabled="!canEdit || importBusy"
+        class="ws-row"
+        @click="openWheelConfig($event.currentTarget as HTMLElement, true)"
       >
-        Restore previous workspace
+        <Icon name="wheel" :size="14" /><span>Edit action wheel</span><Icon class="ws-go" name="right" :size="12" />
       </button>
-      <button class="subtle-button" @click="openRewind"><Icon name="clock" :size="14" />Canvas rewind</button>
-      <div class="workspace-action-row">
-        <button class="subtle-button" @click="exportWorkspace()">
-          <Icon name="download" :size="14" />Export backup</button
-        ><button
-          class="subtle-button"
-          @click="importInput?.click()"
-          :disabled="!canEdit || importBusy"
-        >
-          <Icon name="upload" :size="14" />Import backup
-        </button>
-      </div>
+      <button class="ws-row" @click="openCustomTools">
+        <Icon name="code" :size="14" /><span>Custom tools</span><Icon class="ws-go" name="right" :size="12" />
+      </button>
       <button
-        class="subtle-button examples-action"
+        class="ws-row"
         :disabled="!canEdit || importBusy"
         @click="addExamples"
       >
-        <Icon name="app" :size="14" />Add example apps
+        <Icon name="examples" :size="14" /><span>Add example apps</span>
       </button>
-      <p class="field-help">
-        Import previews Merge or Replace. A local recovery snapshot keeps your
-        current workspace safe.
-      </p>
+      <div class="ws-heading">Backup and recovery</div>
+      <div class="ws-box">
+        <div class="ws-pair">
+          <button class="ws-button" @click="exportWorkspace()">
+            <Icon name="download" :size="14" />Export backup
+          </button>
+          <button
+            class="ws-button"
+            :disabled="!canEdit || importBusy"
+            @click="importInput?.click()"
+          >
+            <Icon name="upload" :size="14" />Import backup
+          </button>
+        </div>
+        <p class="field-help ws-box-help">
+          Import previews Merge or Replace. A recovery snapshot keeps your
+          current workspace safe.
+        </p>
+        <hr />
+        <button class="ws-row" @click="openRewind">
+          <Icon name="clock" :size="14" /><span>Canvas rewind</span><Icon class="ws-go" name="right" :size="12" />
+        </button>
+        <button
+          class="ws-row"
+          :disabled="!canEdit || importBusy"
+          @click="restoreSnapshot"
+        >
+          <Icon name="restore" :size="14" /><span>Restore previous workspace</span>
+        </button>
+        <button
+          class="ws-row"
+          :disabled="!canEdit || importBusy"
+          @click="recoverBrowserWorkspace"
+        >
+          <Icon name="recover" :size="14" /><span>Recover earlier browser workspace</span>
+        </button>
+      </div>
       <div class="settings-section">
         <div class="section-line">
           <Icon name="settings" :size="14" />Appearance
@@ -6284,7 +6334,8 @@ onBeforeUnmount(() => {
       <div ref="dockTabs" class="dock-tabs">
         <div ref="dockMeasure" class="dock-measure" aria-hidden="true">
           <span v-for="a in apps" :key="a.id" class="dock-measure-tab">
-            <Icon :name="dockIcon(a)" :size="15" /><span>{{ a.name || "Untitled" }}</span>
+            <Icon :name="dockIcon(a)" :size="15" /><i v-if="agentDockStatus && flatten(a.blocks).some((block) => block.kind === 'claude')"
+              class="agent-dock-dot" /><span>{{ a.name || "Untitled" }}</span>
           </span>
           <span v-if="!apps.length" class="empty-dock-label">Your canvas</span>
         </div>

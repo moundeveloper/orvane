@@ -94,6 +94,11 @@ import {
   Bot,
   Cpu,
   Paperclip,
+  Database,
+  LifeBuoy,
+  Grid2x2Plus,
+  RotateCcw,
+  AppWindow,
 } from "@lucide/vue";
 const props = withDefaults(defineProps<{ name: string; size?: number }>(), {
   size: 16,
@@ -196,6 +201,11 @@ const icons: Record<string, unknown> = {
   bot: Bot,
   cpu: Cpu,
   attachment: Paperclip,
+  database: Database,
+  wheel: LifeBuoy,
+  examples: Grid2x2Plus,
+  restore: RotateCcw,
+  recover: AppWindow,
 };
 const icon = computed(() => icons[props.name] || LayoutGrid);
 </script>

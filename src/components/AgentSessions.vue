@@ -4153,6 +4153,11 @@ onBeforeUnmount(() => {
 .cs-menu-anchor {
   position: relative;
 }
+/* While its ⋯ menu or Continue picker is open, the header sits above the
+   composer (z-index 4) so the menu's lower items aren't covered. */
+.cs-session-header:has(.cs-menu, .cs-continue-pop) {
+  z-index: 5;
+}
 .cs-menu {
   position: absolute;
   top: calc(100% + 4px);
