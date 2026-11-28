@@ -186,6 +186,9 @@ const searchInput = ref<HTMLInputElement>();
 const newProvider = ref<AgentProvider>();
 /** The Claude account picked for a NEW chat ("" = the New chats account). */
 const newProfileId = ref("");
+/** An open Claude chat's next message runs on this account instead ("" =
+ * the chat's own); the server copies the transcript there first. */
+const switchProfileId = ref("");
 const folder = ref("");
 const draft = ref("");
 const run = ref<AgentRun | null>(null);
@@ -306,13 +309,14 @@ const sourceProfile = computed(() => {
   // key; losing the index must never redirect a continued draft to Default.
   return origin.key.startsWith("claude@") ? origin.key.slice(7).split(":", 1)[0] || "missing-account" : DEFAULT_ACCOUNT;
 });
-/** The Claude account of this chat: picked for a new one, fixed for an open one. */
+/** The Claude account of this chat: picked for a new one; an open one keeps
+ * its own unless the picker moves its next message to another account. */
 const chatProfile = computed(() =>
   provider.value !== "claude"
     ? undefined
     : newProvider.value
       ? newProfileId.value || sourceProfile.value || claudeAccounts.newChatProfileId
-      : selected.value?.profileId ?? DEFAULT_ACCOUNT,
+      : switchProfileId.value || (selected.value?.profileId ?? DEFAULT_ACCOUNT),
 );
 const accountUnavailable = computed(() => provider.value === "claude" && claudeAccounts.loaded &&
   !!(selected.value || run.value || sourceProfile.value) &&
@@ -752,6 +756,7 @@ function startFork() {
 }
 watch(active, () => {
   forking.value = false;
+  switchProfileId.value = "";
   timeline.value = false;
 });
 // The session timeline takes the conversation's place until closed.
@@ -1665,9 +1670,25 @@ async function send(messageOverride?: string) {
             folder: folder.value.trim(),
             ...chosen,
           }
-        : { key: active.value, ...chosen },
+        : {
+            key: active.value,
+            ...(switchProfileId.value && switchProfileId.value !== selected.value?.profileId
+              ? { profileId: switchProfileId.value }
+              : {}),
+            ...chosen,
+          },
     });
     if (ticket !== revision) return;
+    // Moved to another account: the chat goes on under that account's copy.
+    if (!newProvider.value && result.key && result.key !== active.value) {
+      clearSent();
+      forking.value = false;
+      rewindAt.value = null;
+      sending.value = false;
+      await list();
+      await select(result.key, true);
+      return;
+    }
     if (!messageOverride) {
       clearSent();
       forking.value = false;
@@ -3589,9 +3610,12 @@ onBeforeUnmount(() => {
               </div>
               <div class="cs-compose-actions">
                 <!-- A new Claude chat (continued drafts too) picks its
-                     account; an open one shows it locked. -->
+                     account; an open one can move its next message to another. -->
                 <AccountPicker v-if="newProvider === 'claude' && !run" :model-value="chatProfile ?? ''"
                   :disabled="busy" @update:model-value="newProfileId = $event" @picked="showNotice(`New chat uses ${$event}`)" />
+                <AccountPicker v-else-if="!newProvider && provider === 'claude' && selected && manyAccounts" :model-value="chatProfile ?? ''"
+                  :disabled="busy" @update:model-value="switchProfileId = $event === (selected.profileId ?? DEFAULT_ACCOUNT) ? '' : $event"
+                  @picked="showNotice(`Next message continues this chat on ${$event}`)" />
                 <span v-else-if="provider === 'claude' && chatProfile && manyAccounts" class="cs-acct-lock"
                   :title="`This chat runs on ${accountLabel(chatProfile)}. Open chats keep their account.`"
                   ><i :style="{ background: accountColor(chatProfile) }" /><b>{{ accountLabel(chatProfile) }}</b><Icon name="lock" :size="11"

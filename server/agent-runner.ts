@@ -134,7 +134,9 @@ export class AgentRunner {
     private directory: string,
     private onDone: () => void,
     private command = findAgent,
-    private timeout = 30 * 60 * 1000,
+    /** Chat turns (Claude and Codex) run until they finish or are stopped;
+     * only the short text jobs keep their own limit. */
+    private timeout?: number,
   ) {
     this.checkpoints = new Checkpoints(directory);
   }
@@ -364,11 +366,11 @@ export class AgentRunner {
         if (this.runs.size <= 80) break;
       }
     }
-    run.timer = setTimeout(
-      () => this.stop(id, "Run exceeded the time limit."),
-      job ? job.timeout : this.timeout,
-    );
-    run.timer.unref();
+    const limit = job ? job.timeout : this.timeout;
+    if (limit !== undefined) {
+      run.timer = setTimeout(() => this.stop(id, "Run exceeded the time limit."), limit);
+      run.timer.unref();
+    }
     void this.launch(run, command);
     return run.view;
   }

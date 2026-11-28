@@ -34,7 +34,7 @@ import {
 } from "./claude-profiles.ts";
 import { ClaudeTranscriptSet } from "./claude-transcripts.ts";
 import { cancelLogin, issueLogin, loginActive, loginTicket } from "./claude-login.ts";
-import type { AgentProvider } from "../src/agentSessions.ts";
+import { agentBusy, type AgentProvider } from "../src/agentSessions.ts";
 
 /** Pictures an agent shows in a reply with ![caption](path). No SVG: it can carry script. */
 export const REPLY_PICTURE_TYPES: Record<string, string> = {
@@ -77,6 +77,8 @@ const start = z.object({
   target: z.union([
     z.object({
       key,
+      // Claude: continue this chat on another account.
+      profileId: profileId.optional(),
       model,
       effort,
       mode,
@@ -658,8 +660,18 @@ export function agentSessionsApi(directory: string): Plugin {
       if (op === "start") {
         const { target, message } = start.parse(args);
         if ("key" in target) {
-          const session = await transcripts(target.key).find(target.key);
+          let session = await transcripts(target.key).find(target.key);
           const claudeSession = (session.provider ?? "claude") === "claude";
+          if (target.profileId && !claudeSession) throw Error("Only Claude chats use Claude accounts.");
+          // Switch account: the chat goes on from a copy of its transcript in
+          // the chosen account's folder; the original stays where it was.
+          if (claudeSession && target.profileId && target.profileId !== (session.profileId ?? DEFAULT_PROFILE)) {
+            runProfile(service, target.profileId);
+            if (agentBusy(runner.current({ provider: "claude", sessionId: session.sessionId, profileId: session.profileId ?? DEFAULT_PROFILE })))
+              throw Error("This chat is still working. Wait for it to finish or stop it first.");
+            const copied = await claude.copyTo(session.key, target.profileId);
+            session = await claude.forKey(copied).find(copied);
+          }
           return reply(
             202,
             await runner.start(

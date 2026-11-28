@@ -2,7 +2,8 @@
 // account root. Default keeps its legacy unprefixed keys (so saved visuals
 // and pane state stay valid); other accounts use `claude@<id>:…`, so the same
 // session UUID in two roots never collides.
-import { resolve } from "node:path";
+import { copyFile, mkdir, realpath, stat } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { SessionTranscripts, visualShowSchema, visualTargetSchema, visualUpdateSchema } from "./session-transcripts.ts";
 import { DEFAULT_PROFILE, profileIdPattern, realOrAncestor } from "./claude-profiles.ts";
 
@@ -87,6 +88,30 @@ export class ClaudeTranscriptSet {
     if (!session)
       throw Error(`This chat's transcript was not found in the folder of the account ${name}. Orvane won't resume it from anywhere else.`);
     return transcripts.file(session.key);
+  }
+  /**
+   * Continue a chat on another account: copy its transcript into that
+   * account's folder at the same relative path and return the new key. The
+   * source stays where it is. A newer, different copy already in the target
+   * (the chat went on there) is never overwritten.
+   */
+  async copyTo(key: string, profileId: string) {
+    const source = this.forKey(key);
+    const from = await source.file(key);
+    const target = this.of(profileId);
+    const name = relative(await realpath(source.root), from);
+    if (!name || name.startsWith("..") || isAbsolute(name)) throw Error("Session path is outside the transcript directory.");
+    const to = join(target.root, name);
+    const [have, existing] = await Promise.all([stat(from), stat(to).catch(() => null)]);
+    if (existing && existing.mtimeMs > have.mtimeMs && existing.size !== have.size)
+      throw Error("That account already has a newer copy of this chat. Open it there.");
+    await mkdir(dirname(to), { recursive: true });
+    await copyFile(from, to);
+    target.invalidate();
+    const encoded = Buffer.from(name.split(/[\\/]/).join("/")).toString("base64url");
+    const copied = profileId === DEFAULT_PROFILE ? encoded : `claude@${profileId}:${encoded}`;
+    await target.find(copied);
+    return copied;
   }
   /** Exposition: the one account root holding this session binding. */
   async target(raw: unknown) {
