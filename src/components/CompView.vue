@@ -378,6 +378,11 @@ const stopCommands = registerCommands(`comp:${props.block.id}`, () =>
       ]
     : [],
 );
+async function refreshList() {
+  try {
+    comps.value = await call<{ id: string; name: string }[]>("list");
+  } catch {}
+}
 onMounted(() => {
   void load();
   events = new EventSource(API + "events");
@@ -386,6 +391,8 @@ onMounted(() => {
       const e = JSON.parse(m.data) as { id?: string };
       if (e.id === comp.value?.id && Date.now() > ignoreUntil) void load(comp.value!.id);
       else if (!comp.value) void load();
+      // Another comp changed or was created: keep the comp picker's list current.
+      else if (e.id !== comp.value.id) void refreshList();
     } catch {}
   };
   resize = new ResizeObserver(measure);

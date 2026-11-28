@@ -96,6 +96,28 @@ test("Comp app shows the layer stack, edits layers and the camera, and follows A
     await comps.write("demo", { patch: [{ id: "mist", name: "Mist", kind: "color", color: "#fff", opacity: 0.1 }] });
     await expect(rows).toHaveCount(4, { timeout: 10_000 });
     await expect(rows.first().locator(".cp-lname")).toHaveText("Mist");
+
+  } finally {
+    await comps.close();
+    await rm(join(dir, "comp"), { recursive: true, force: true });
+  }
+});
+
+test("a comp created while the app is open shows up in the comp picker", async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 950 });
+  await page.goto("/");
+  const { comps, dir } = await seed(page);
+  try {
+    await page.getByRole("button", { name: "Workspace options" }).click();
+    await page.getByRole("button", { name: "Create Comp", exact: true }).click();
+    const app = page.locator(".cp").last();
+    await expect(app.locator(".cp-meta")).toHaveText("1920 × 1080 · 8 s loop · 3 layers", { timeout: 20_000 });
+    // An AI creates another comp; the picker lists it without reopening the app.
+    await comps.write("second", { name: "Second plate", layers: [{ id: "bg", kind: "color", color: "#333" }] });
+    await page.waitForTimeout(2500);
+    await app.getByRole("combobox", { name: "Composition" }).click();
+    await page.getByRole("option", { name: "Second plate" }).click();
+    await expect(app.locator(".cp-meta")).toHaveText("1920 × 1080 · 12 s loop · 1 layers");
   } finally {
     await comps.close();
     await rm(join(dir, "comp"), { recursive: true, force: true });
