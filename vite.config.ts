@@ -101,6 +101,11 @@ export default defineConfig({
         fileURLToPath(new URL("./.orvane", import.meta.url)),
     ),
   ],
+  // .orvane holds the workspace data and test leftovers, not source; watching
+  // it made every request on a freshly started dev server take seconds.
+  server: {
+    watch: { ignored: ["**/.orvane/**"] },
+  },
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
