@@ -1,0 +1,126 @@
+import { test, expect } from "@playwright/test";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { CompService, findBlender } from "../server/comp";
+
+test.describe.configure({ mode: "serial" });
+
+test("comp_write builds and patches a layer stack and refuses bad layers", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "orvane-comp-"));
+  const comps = new CompService(dir);
+  try {
+    const first = await comps.write("plate", {
+      name: "Plate",
+      layers: [
+        { id: "sky", kind: "image", src: "sky.jpg" },
+        { id: "glow", kind: "image", src: "glow.png", blend: "screen" },
+      ],
+    });
+    expect(first.missing).toEqual(["sky: sky.jpg", "glow: glow.png"]);
+    // Patch: change one field, insert a layer before another, remove one.
+    await comps.write("plate", { patch: [{ id: "glow", opacity: 0.5 }, { id: "fog", kind: "image", src: "fog.png", before: "glow" }, { id: "sky", remove: true }] });
+    const comp = await comps.get("plate");
+    expect(comp.layers.map((l) => l.id)).toEqual(["fog", "glow"]);
+    expect(comp.layers[1]!.opacity).toBe(0.5);
+    await expect(comps.write("plate", { patch: [{ id: "new" }] })).rejects.toThrow("needs a kind");
+    await expect(comps.write("plate", { patch: [{ id: "x", kind: "image", src: "../../escape.png" }] })).rejects.toThrow("outside the comp's assets folder");
+    await expect(comps.write("Bad ID", {})).rejects.toThrow("lowercase");
+    expect((await comps.list()).map((c) => c.id)).toEqual(["plate"]);
+  } finally {
+    await comps.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("comp_shader renders a still and a seamless loop, comp_view draws the stack at a time", async () => {
+  test.setTimeout(180_000);
+  const dir = await mkdtemp(join(tmpdir(), "orvane-comp-"));
+  const comps = new CompService(dir);
+  try {
+    const still = await comps.shader("plate", { glsl: "vec4 plate(vec2 uv,float t,float px){return vec4(vec3(fbm(uv*4.,5)),1.);}", out: "bg.jpg", width: 320, height: 180 });
+    expect(still.bytes).toBeGreaterThan(1000);
+    // Noise translated by whole periods over t loops without a seam …
+    const loop = await comps.shader("plate", { glsl: "vec4 plate(vec2 uv,float t,float px){return vec4(vec3(fbm(vec2(uv.x*4.-t*4.,uv.y*4.),ivec2(4,0),4)),1.);}", out: "flow.webm", width: 160, height: 160, frames: 30, rect: [-0.5, -0.5, 0.5, 0.5] });
+    expect(loop.seam?.seamless).toBe(true);
+    // … and by a fraction of a period it jumps, which the seam check reports.
+    const jump = await comps.shader("plate", { glsl: "vec4 plate(vec2 uv,float t,float px){return vec4(vec3(fbm(vec2(uv.x*4.-t*2.5,uv.y*4.),4)),1.);}", out: "jump.webm", width: 160, height: 160, frames: 30, rect: [-0.5, -0.5, 0.5, 0.5] });
+    expect(jump.seam?.seamless).toBe(false);
+    // A GLSL error comes back as a shader error, not a silent blank plate.
+    await expect(comps.shader("plate", { glsl: "vec4 plate(vec2 uv,float t,float px){return nope;}", out: "bad.png", width: 64, height: 64 })).rejects.toThrow(/Shader error|compile/);
+
+    await comps.write("plate", {
+      layers: [
+        { id: "bg", kind: "image", src: "bg.jpg" },
+        { id: "flow", kind: "video", src: "flow.webm", x: 860, y: 440, w: 200, h: 200, blend: "screen" },
+        { id: "dot", kind: "canvas", code: "x.fillStyle='#f00';x.fillRect(t*100,0,50,50);" },
+      ],
+    });
+    const view = await comps.view("plate", { t: 2, width: 640 });
+    expect(view.errors).toEqual([]);
+    expect(view.png.subarray(1, 4).toString()).toBe("PNG");
+  } finally {
+    await comps.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("comp_blender renders a scene headless into the comp's assets", async () => {
+  test.skip(!findBlender(), "Blender is not installed");
+  test.setTimeout(240_000);
+  const dir = await mkdtemp(join(tmpdir(), "orvane-comp-"));
+  const comps = new CompService(dir);
+  try {
+    const r = await comps.blender("plate", {
+      name: "cube",
+      script: "import bpy\ns=bpy.context.scene\ns.render.resolution_x,s.render.resolution_y=64,64\ns.render.film_transparent=True\ns.render.filepath=os.path.join(OUT,'cube.png')\nbpy.ops.render.render(write_still=True)\n",
+    });
+    expect(r.changed).toContain("blender/cube/cube.png");
+    expect((await stat(comps.asset("plate", "blender/cube/cube.png"))).size).toBeGreaterThan(100);
+    await expect(comps.blender("plate", { script: "raise ValueError('broken scene')" })).rejects.toThrow("broken scene");
+  } finally {
+    await comps.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the MCP server lists the comp tools and exports a comp into a Lab round", async () => {
+  test.setTimeout(120_000);
+  const dir = await mkdtemp(join(tmpdir(), "orvane-comp-mcp-"));
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [resolve("server/launch.mjs")],
+    env: { ...process.env, ORVANE_MCP_STATE_DIR: dir, ORVANE_DATA_DIR: dir, ORVANE_MCP_PORT: "0" } as Record<string, string>,
+    stderr: "pipe",
+  });
+  const client = new Client({ name: "comp-test", version: "1.0.0" });
+  await client.connect(transport);
+  try {
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    for (const n of ["comp_list", "comp_get", "comp_write", "comp_shader", "comp_blender", "comp_encode", "comp_view", "comp_perf", "comp_export_lab"]) expect(names).toContain(n);
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { type: string; text?: string }[] };
+      if (r.isError) throw Error(r.content[0]?.text);
+      return r;
+    };
+    await call("comp_shader", { id: "bg", glsl: "vec4 plate(vec2 uv,float t,float px){return vec4(uv.x+.5,.2,.4,1.);}", out: "sky.jpg", width: 160, height: 90 });
+    await call("comp_write", { id: "bg", name: "Background", layers: [{ id: "sky", kind: "image", src: "sky.jpg" }] });
+    await call("uimaker_create", { name: "Theme settings" }).catch(() => undefined);
+    const list = (await call("uimaker_list", {})).content[0]!.text!;
+    const component = /"id":\s*"([^"]+)"/.exec(list)?.[1];
+    expect(component).toBeTruthy();
+    await call("uimaker_lab_round", { component, title: "Backgrounds", kind: "new" });
+    await call("comp_export_lab", { id: "bg", component, variant: "sky-plate", label: "Sky plate" });
+    const round = join(dir, "uimaker", "components", component!, "lab", "r1");
+    expect(existsSync(join(round, "assets", "comp-bg", "sky.jpg"))).toBe(true);
+    const html = await readFile(join(round, "sky-plate.html"), "utf8");
+    expect(html).toContain("mountComp");
+    expect(html).toContain("assets/comp-bg/");
+  } finally {
+    await client.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
