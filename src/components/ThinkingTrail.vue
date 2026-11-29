@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import type { AgentActivity } from "../agentSessions";
+import { computed, reactive, ref } from "vue";
+import { isReplyPicture, replyPictureUrl, type AgentActivity } from "../agentSessions";
 import ChatMarkdown from "./ChatMarkdown.vue";
 import DnaHelix from "./DnaHelix.vue";
 
@@ -175,6 +175,10 @@ const railThrough = computed(() => {
   return through;
 });
 
+// Picture files show as a tile, like pasted pictures, and open full-window;
+// one that does not load (missing, unreadable) stays a text chip.
+const broken = reactive(new Set<string>());
+const picture = (path: string) => isReplyPicture(path) && !broken.has(path);
 function open(path: string) {
   window.dispatchEvent(
     new CustomEvent("orvane:open-link", {
@@ -210,9 +214,19 @@ function open(path: string) {
           </h4>
           <p v-if="step.detail">{{ step.detail }}</p>
           <div v-if="step.files.length" class="chips">
+            <template v-for="file in step.files" :key="file.path + file.label">
             <button
-              v-for="file in step.files"
-              :key="file.path + file.label"
+              v-if="picture(file.path)"
+              type="button"
+              class="picture"
+              :aria-label="`Open ${file.path}`"
+              :title="`Preview ${file.path}`"
+              @click="emit('view-image', file.path)"
+            >
+              <img :src="replyPictureUrl(file.path)" alt="" loading="lazy" @error="broken.add(file.path)" />
+            </button>
+            <button
+              v-else
               type="button"
               class="chip"
               :title="step.title === 'Viewed image' ? `Preview ${file.path}` : `Show ${file.path} in Orvane`"
@@ -224,6 +238,7 @@ function open(path: string) {
               </svg>
               {{ file.label }}
             </button>
+            </template>
           </div>
         </div>
       </li>
@@ -390,6 +405,32 @@ p {
 .chip:hover {
   background: #dae6ed;
 }
+/* Same tile as a sent picture (AgentSessions .cs-picture). */
+.picture {
+  display: block;
+  padding: 0;
+  border: 1px solid #d3dee5;
+  border-radius: 8px;
+  background: #fff;
+  overflow: hidden;
+  box-shadow: 0 1px 2px #263f5512;
+  cursor: zoom-in;
+  transition: box-shadow 0.14s ease-out, border-color 0.14s ease-out;
+}
+.picture:hover {
+  border-color: #9fb6c3;
+  box-shadow: 0 4px 12px #263f5518;
+}
+.picture:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px #6f899840;
+}
+.picture img {
+  display: block;
+  width: 96px;
+  height: 64px;
+  object-fit: cover;
+}
 .chip svg {
   flex: none;
   width: 12px;
@@ -423,6 +464,9 @@ p {
 @media (prefers-reduced-motion: reduce) {
   .trail {
     animation: none;
+  }
+  .picture {
+    transition: none;
   }
   .shimmer {
     animation: none;

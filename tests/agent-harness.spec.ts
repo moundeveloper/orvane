@@ -513,3 +513,35 @@ test("pasted screenshots show as tiles in the composer and sent message", async 
   await sent.getByRole("button", { name: /^Open / }).click();
   await expect(preview.locator(".image-peek-stage img")).toBeVisible();
 });
+
+// A picture the turn reads shows as a tile, like a pasted picture, and opens
+// full-window; other files and pictures that do not load stay text chips.
+test("a picture read during a turn shows as a tile that opens the preview", async ({ page, context }, info) => {
+  test.setTimeout(120_000);
+  const { project } = await fixture(context);
+  const canvas = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXQAAAAASUVORK5CYII=", "base64",
+  );
+  await writeFile(join(project, "target.png"), canvas);
+  await writeFile(join(project, "notes.txt"), "notes");
+  const app = await openApp(page);
+  await app.getByRole("button", { name: "Claude", exact: true }).click();
+  await app.getByRole("textbox", { name: "Project folder" }).fill(project);
+  const composer = app.getByRole("textbox", { name: "Message", exact: true });
+  await composer.fill("Read the target picture");
+  await composer.press("Enter");
+  const trail = app.getByRole("region", { name: "Run steps" });
+  const tile = trail.getByRole("button", { name: `Open ${join(project, "target.png")}`, exact: true });
+  await expect(tile).toBeVisible({ timeout: 20_000 });
+  await expect.poll(() => tile.locator("img").evaluate((img) => (img as HTMLImageElement).naturalWidth)).toBe(1);
+  // A missing picture falls back to the chip; a text file keeps its chip.
+  await expect(trail.locator(".chip", { hasText: "missing.png" })).toBeVisible();
+  await expect(trail.locator(".chip", { hasText: "notes.txt" })).toBeVisible();
+  await expect(trail.locator("img")).toHaveCount(1);
+  await page.screenshot({ path: info.outputPath("read-picture-tile.png") });
+  await tile.click();
+  const peek = page.getByRole("dialog", { name: "Peek: target.png" });
+  await expect(peek.locator(".image-peek-stage img")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(peek).toHaveCount(0);
+});

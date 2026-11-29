@@ -337,6 +337,28 @@ if (args[0] === "auth" && args[1] === "login") {
         });
         return;
       }
+      if (message === "Read the target picture") {
+        // Reads of a picture, a missing picture and a text file, then a
+        // permission request that keeps the turn working.
+        const reads = [
+          ["read-picture", "target.png"],
+          ["read-missing", "missing.png"],
+          ["read-notes", "notes.txt"],
+        ];
+        for (const [id, name] of reads) {
+          emit({
+            type: "assistant",
+            message: { content: [{ type: "tool_use", id, name: "Read", input: { file_path: join(process.cwd(), name) } }] },
+          });
+          emit({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+        }
+        emit({
+          type: "control_request",
+          request_id: "permission-1",
+          request: { subtype: "can_use_tool", tool_name: "Write", input: { file_path: "fixture.txt" } },
+        });
+        return;
+      }
       emit({
         type: "stream_event",
         event: {
