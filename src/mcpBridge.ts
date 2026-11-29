@@ -6,6 +6,8 @@ export type BridgeRequest = {
   recovery?: "preview" | "restore";
   run?: RunRequest;
 };
+/** Run kinds that never read or change the workspace (see executeMcp). */
+const OWN_LANE = new Set(["browser", "agent-delegation", "host-browser"]);
 export function connectMcpBridge(options: {
   writable: () => boolean;
   revision: () => number;
@@ -93,22 +95,28 @@ export function connectMcpBridge(options: {
       connection.onclose = () => {
         if (sockets.get(address) === connection) sockets.delete(address);
       };
+      // Commands that act in pages or start agent sessions never touch the
+      // workspace, so they wait only behind this MCP server's own commands. A
+      // slow page in one AI session must not hold up every other session's
+      // commands until the server's 15 s timeout expires.
+      let lane = Promise.resolve();
       connection.onmessage = (event) => {
-        queue = queue
+        let request: {
+          type: string;
+          id: string;
+          command: BridgeRequest;
+          expectedRevision?: string;
+        };
+        try {
+          request = JSON.parse(String(event.data));
+        } catch {
+          return;
+        }
+        if (request.type !== "command" || typeof request.id !== "string")
+          return;
+        const own = OWN_LANE.has(request.command?.run?.kind ?? "");
+        const next = (own ? lane : queue)
           .then(async () => {
-            let request: {
-              type: string;
-              id: string;
-              command: BridgeRequest;
-              expectedRevision?: string;
-            };
-            try {
-              request = JSON.parse(String(event.data));
-            } catch {
-              return;
-            }
-            if (request.type !== "command" || typeof request.id !== "string")
-              return;
             const cached = responses.get(request.id);
             if (cached) {
               if (connection.readyState === WebSocket.OPEN)
@@ -178,6 +186,8 @@ export function connectMcpBridge(options: {
           .catch(() => {
             /* Every command has its own error response; keep the queue usable. */
           });
+        if (own) lane = next;
+        else queue = next;
       };
     }
   }
