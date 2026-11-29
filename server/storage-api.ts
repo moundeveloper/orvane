@@ -78,6 +78,7 @@ export function localStorageApi(directory: string): Plugin {
       if (route.startsWith("theme-media/"))
         return await themeMediaRequest(database, route.slice("theme-media/".length), req, res, reply);
       if (req.method === "GET") {
+        if (route === "receipt") return reply(200, database.appData("workspace-save-receipt") ?? null);
         if (route === "preferences")
           return reply(200, { keys: database.learnedKeys() });
         if (route === "state") return reply(200, database.read());
@@ -124,6 +125,8 @@ export function localStorageApi(directory: string): Plugin {
         if (
           !Number.isSafeInteger(body.expectedRevision) ||
           body.expectedRevision < 0 ||
+          (body.receipt !== undefined &&
+            (typeof body.receipt !== "string" || !/^[\da-f-]{36}$/i.test(body.receipt))) ||
           (body.reason !== undefined &&
             (typeof body.reason !== "string" || body.reason.length > 200))
         )
@@ -138,6 +141,7 @@ export function localStorageApi(directory: string): Plugin {
             body.data,
             body.reason,
             body.snapshotBase,
+            body.receipt,
           ),
         );
       }

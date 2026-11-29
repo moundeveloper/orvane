@@ -64,6 +64,12 @@ export class WorkspaceStorage {
   private closed = false;
   private timer?: ReturnType<typeof setInterval>;
   private ticking = false;
+  private generation = 0;
+  private baseline?: Workspace;
+  private checkpointRemote?: Workspace;
+  preserveRecoverySnapshot() {
+    this.checkpointRemote = this.baseline;
+  }
   private renewedAt = 0;
   private queue: Promise<unknown> = Promise.resolve();
   private closingData?: Workspace;
@@ -82,6 +88,7 @@ export class WorkspaceStorage {
         : JSON.stringify({ ...body, client: this.client });
     const response = await fetch(`/__orvane/storage/${route}`, {
       method,
+      signal: AbortSignal.timeout(8000),
       cache: "no-store",
       headers: json ? { "Content-Type": "application/json" } : undefined,
       body: json,
@@ -90,14 +97,15 @@ export class WorkspaceStorage {
       // using it fail with "Failed to fetch" whenever they overlap.
       keepalive:
         json !== undefined &&
-        (this.closed || document.visibilityState === "hidden") &&
+        (this.closed || globalThis.document?.visibilityState === "hidden") &&
         json.length < 60_000 &&
         new TextEncoder().encode(json).length < 60_000,
     });
     let result;
     try {
       result = await response.json();
-    } catch {
+    } catch (error) {
+      if (response.ok) throw error;
       throw new RequestError(
         503,
         "The local SQLite backend is unavailable. Start Orvane with pnpm dev or pnpm preview.",
@@ -110,93 +118,69 @@ export class WorkspaceStorage {
       );
     return result as T;
   }
-  private resumed?: () => Promise<void>;
-  /** Called when a window that lost editing takes it back (see recover). */
-  onResume(resumed: () => Promise<void>) {
+  private resumed?: (remote?: Workspace, baseline?: Workspace) => Promise<void>;
+  onResume(resumed: NonNullable<WorkspaceStorage["resumed"]>) {
     this.resumed = resumed;
   }
-  // A window loses editing when its lease lapses: Orvane in the background
-  // throttles the renewals past the 15 s lease, and the next save is refused.
-  // When nobody saved since this window's last save, take editing back and
-  // keep what is on screen; otherwise stay read-only so the other writer's
-  // work is never overwritten.
-  private async recover() {
-    if ((await this.request<{ revision: number }>("revision")).revision !== this.revision) return;
-    const lease = await this.request<{ owned: boolean }>("lease", "POST", {});
-    if (!lease.owned) return;
-    if ((await this.request<{ revision: number }>("revision")).revision !== this.revision) {
-      void this.request("release", "POST", {}).catch(() => {});
-      return;
-    }
-    this.renewedAt = Date.now();
-    this.conflicted = false;
-    this.writer = true;
-    await this.resumed?.();
+  private loseOwnership() {
+    this.generation++;
+    this.writer = false;
+    this.conflicted = true;
+    this.ordinary = undefined;
+    this.closingData = undefined;
+    void this.changed();
   }
   private async tick() {
     if (this.closed || this.ticking) return;
-    if (this.conflicted) {
-      if (!this.resumed) return;
-      this.ticking = true;
-      try {
-        await this.recover();
-      } finally {
-        this.ticking = false;
-      }
-      return;
-    }
-    // The editing window renews its 15 s lease every few seconds; a read-only
-    // window still checks every second, to follow edits and take over
-    // editing promptly when the other window closes.
     if (this.writer && Date.now() - this.renewedAt < LEASE_RENEW_MS) return;
     this.ticking = true;
+    let afterLease: (() => Promise<void> | void) | undefined;
     try {
-      const lease = await this.request<{ owned: boolean }>("lease", "POST", {});
-      if (lease.owned) this.renewedAt = Date.now();
+      const lease = await this.request<{ owned: boolean; revision: number }>("lease", "POST", {});
       if (this.closed) {
-        if (lease.owned) this.release();
+        if (lease.owned) await this.request("release", "POST", {});
         return;
       }
-      if (this.writer && !lease.owned) {
-        this.writer = false;
-        this.conflicted = true;
+      if (lease.owned) {
+        this.renewedAt = Date.now();
+        if (this.conflicted) {
+          const baseline = this.baseline;
+          const remote = lease.revision !== this.revision ? await this.read() : undefined;
+          if (this.closed) return;
+          this.conflicted = false;
+          this.writer = true;
+          afterLease = () => this.resumed?.(remote, baseline);
+        } else if (!this.writer) {
+          this.preferences = new Set((await this.request<{ keys: string[] }>("preferences")).keys);
+          if (this.closed) return;
+          this.writer = true;
+          afterLease = this.owned;
+        }
+      } else if (this.writer) {
+        this.loseOwnership();
+      } else if (!this.conflicted && lease.revision !== this.revision) {
         await this.changed();
-        return;
-      }
-      if (!this.writer && lease.owned) {
-        this.writer = true;
-        this.preferences = new Set(
-          (await this.request<{ keys: string[] }>("preferences")).keys,
-        );
-        await this.owned?.();
-      } else if (!this.writer) {
-        const { revision } = await this.request<{ revision: number }>(
-          "revision",
-        );
-        if (revision !== this.revision) await this.changed();
       }
     } finally {
       this.ticking = false;
     }
+    // Initialization and recovery can save. Their HTTP requests must never
+    // keep the heartbeat from running, including on the very first open.
+    await afterLease?.();
   }
   async start(owned: () => Promise<void>) {
     this.owned = owned;
+    this.timer ??= setInterval(() => void this.tick().catch(() => {}), 1000);
     await this.tick();
-    this.timer ??= setInterval(
-      () =>
-        void this.tick().catch(() => {
-          /* Retain unsaved in-memory work; writes report failures. */
-        }),
-      1000,
-    );
   }
-  async read() {
-    const result = await this.request<{
-      data: Workspace | null;
-      revision: number;
-    }>("state");
-    this.revision = Math.max(this.revision, result.revision);
-    return result.data === null ? undefined : parseWorkspace(result.data);
+  async read(adopt = true) {
+    const result = await this.request<{ data: Workspace | null; revision: number }>("state");
+    const data = result.data === null ? undefined : parseWorkspace(result.data);
+    if (adopt) {
+      this.revision = result.revision;
+      this.baseline = data && clone(data);
+    }
+    return data;
   }
   async browserWorkspace() {
     return (await browserData()).data;
@@ -246,35 +230,44 @@ export class WorkspaceStorage {
     const base = snapshotBase ? parseWorkspace(clone(snapshotBase)) : undefined;
     const entry = { data, promise: undefined as unknown as Promise<void> };
     this.ordinary = !reason && !snapshotBase ? entry : undefined;
+    const generation = this.generation;
     const operation = this.queue.then(async () => {
       if (this.ordinary === entry) this.ordinary = undefined;
       this.assertWriter();
+      if (generation !== this.generation) throw Error("Editing changed before this save.");
       const json = checkpoint ? undefined : JSON.stringify(entry.data);
       const clean =
         checkpoint ?? parseWorkspace(JSON.parse(json!), json!.length);
+      const receipt = crypto.randomUUID();
+      const remote = this.checkpointRemote;
+      let result: { revision: number };
       try {
-        const result = await this.request<{ revision: number }>(
+        result = await this.request<{ revision: number }>(
           "state",
           "PUT",
           {
             data: clean,
+            receipt,
             expectedRevision: this.revision,
-            reason,
-            snapshotBase: base,
+            reason: remote ? "Before editing ownership recovery" : reason,
+            snapshotBase: remote ?? base,
           },
         );
-        this.revision = result.revision;
       } catch (error) {
-        if (
-          error instanceof RequestError &&
-          [409, 423].includes(error.status)
-        ) {
-          this.writer = false;
-          this.conflicted = true;
-          await this.changed();
+        if (error instanceof RequestError) {
+          if (generation === this.generation && [409, 423].includes(error.status))
+            this.loseOwnership();
+          throw error;
         }
-        throw error;
+        // Check the exact transaction before retrying an ambiguous failure.
+        const saved = await this.request<{ receipt: string; revision: number } | null>("receipt");
+        if (saved?.receipt !== receipt) throw error;
+        result = saved;
       }
+      if (generation !== this.generation) throw Error("Editing changed during this save.");
+      this.revision = result.revision;
+      this.baseline = clean;
+      if (this.checkpointRemote === remote) this.checkpointRemote = undefined;
     });
     entry.promise = operation;
     this.queue = operation.catch(() => {});
@@ -296,7 +289,7 @@ export class WorkspaceStorage {
   }
   private release() {
     let data: Workspace | undefined;
-    if (!this.conflicted && this.closingData) {
+    if (!this.conflicted && !this.checkpointRemote && this.closingData) {
       try {
         const json = JSON.stringify(this.closingData);
         data = parseWorkspace(JSON.parse(json), json.length);

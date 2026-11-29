@@ -13,6 +13,7 @@ import {
   defineAsyncComponent,
   h,
 } from "vue";
+import { recoverDraft } from "./recoverDraft";
 import { WorkspaceStorage, LEGACY_STORAGE } from "./storage";
 import { useWorkspaceAppearance } from "./useWorkspaceAppearance";
 import { TERMINAL_DARK, useTerminalTint } from "./terminalTint";
@@ -356,21 +357,30 @@ const workspaceRevision = ref(0),
 const unsavedChanges = ref(false);
 let mcpBridge: ReturnType<typeof connectMcpBridge> | undefined;
 let applying = false;
+let openedForEditing = false;
 const store = new WorkspaceStorage(async () => {
   if (store.conflicted) {
     canEdit.value = false;
+    mcpBridge?.relinquish();
     status.value =
-      "Editing ownership changed. Unsaved work is still visible here; export it before reloading the shared workspace.";
+      "Waiting for editing ownership. Your draft stays here and will save when editing resumes.";
     return;
   }
   if (!canEdit.value) await refresh();
 });
-// Editing came back after the lease lapsed and nobody else saved: keep the
-// workspace on screen and save it.
-store.onResume(async () => {
+store.onResume(async (remote, baseline) => {
+  if (!openedForEditing) return openWorkspaceForEditing();
   if (loadError.value) return;
+  const dirty = unsavedChanges.value ||
+    (remote && baseline && JSON.stringify(workspace) !== JSON.stringify(baseline));
+  if (remote && dirty) {
+    unsavedChanges.value = true;
+    store.preserveRecoverySnapshot();
+  }
+  if (remote) replaceWorkspace(dirty ? recoverDraft(baseline, workspace, remote) : remote);
   canEdit.value = true;
-  if (status.value.startsWith("Editing ownership changed")) status.value = "";
+  status.value = "";
+  if (remote && !dirty) return;
   await persist();
 });
 function replaceWorkspace(value: Workspace) {
@@ -396,9 +406,11 @@ async function refresh() {
 async function openWorkspaceForEditing() {
   try {
     const value = await store.initialize();
+    store.assertWriter();
     upgradeExampleApps(value);
     migrateGroups(value);
     replaceWorkspace(value);
+    openedForEditing = true;
     canEdit.value = true;
     status.value = "";
     if (!(await store.learned(EXAMPLES))) {
@@ -411,6 +423,7 @@ async function openWorkspaceForEditing() {
     resetCanvasHistory();
   } catch (error) {
     canEdit.value = false;
+    if (store.conflicted) return;
     loadError.value = error instanceof Error
       ? error.message
       : "Your saved workspace could not be opened. Export the stored data to recover it.";
@@ -426,9 +439,9 @@ async function initialize(retry = false) {
       await openWorkspaceForEditing();
     });
     if (retry && !opened && store.writer) await openWorkspaceForEditing();
-    if (!canEdit.value && !loadError.value) await refresh();
+    if (!canEdit.value && !store.conflicted && !loadError.value) await refresh();
     ready.value = true;
-    if (!canEdit.value && !loadError.value)
+    if (!canEdit.value && !store.conflicted && !loadError.value)
       status.value =
         "Read-only here. Changes from the editing browser appear automatically. Editing transfers when it closes.";
   } catch (error) {
@@ -894,9 +907,10 @@ async function persist() {
       saveTimer = setTimeout(() => void persist(), retry);
       return;
     }
-    saveFailures = 0;
     status.value =
-      "Saving is unavailable. Your changes are still here; export a backup from Workspace or retry saving.";
+      "Saving is unavailable. Your changes are still here. Orvane will retry automatically.";
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => void persist(), 10_000);
   }
 }
 const rewind = ref<InstanceType<typeof CanvasRewind>>();
@@ -3887,7 +3901,7 @@ async function exportWorkspace(raw = false) {
   }
   if (raw) {
     try {
-      const stored = await store.read();
+      const stored = await store.read(false);
       data = stored
         ? JSON.stringify(stored, null, 2)
         : localStorage.getItem(STORAGE) || data;

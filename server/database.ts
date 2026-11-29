@@ -251,13 +251,13 @@ export class LocalDatabase {
           .prepare("SELECT owner, expires FROM lease WHERE id = 1")
           .get() as { owner: string; expires: number } | undefined;
         if (row && row.owner !== owner && row.expires > now)
-          return { owned: false, expires: row.expires };
+          return { owned: false, expires: row.expires, revision: this.revision() };
         this.db
           .prepare(
             "INSERT INTO lease VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET owner=excluded.owner, expires=excluded.expires",
           )
           .run(owner, now + LEASE_MS);
-        return { owned: true, expires: now + LEASE_MS };
+        return { owned: true, expires: now + LEASE_MS, revision: this.revision() };
       })
       .immediate();
   }
@@ -307,12 +307,16 @@ export class LocalDatabase {
     input: unknown,
     reason?: string,
     base?: unknown,
+    receipt?: string,
   ) {
     const data = parseWorkspace(input);
     const recovery = base === undefined ? undefined : parseWorkspace(base);
     return this.db
       .transaction(() => {
-        this.assertOwner(owner);
+        // A delayed save may renew its own expired row, but cannot claim a
+        // released lease or displace a successor, even an expired one.
+        if (!this.db.prepare("SELECT 1 FROM lease WHERE id=1 AND owner=?").get(owner))
+          throw new StorageError(423, "Another browser owns editing.");
         const previous = this.read();
         if (previous.revision !== expected)
           throw new StorageError(
@@ -336,11 +340,14 @@ export class LocalDatabase {
             "INSERT INTO workspace (id, data, revision, last_writer) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data, revision=excluded.revision, last_writer=excluded.last_writer",
           )
           .run(JSON.stringify(data), revision, owner);
+        if (receipt) this.saveAppData("workspace-save-receipt", { receipt, revision });
         this.db
           .prepare(
             "DELETE FROM snapshots WHERE id NOT IN (SELECT id FROM snapshots ORDER BY id DESC LIMIT 5)",
           )
           .run();
+        // Give the heartbeat a full lease after validation, rewind and disk work.
+        this.db.prepare("UPDATE lease SET expires=? WHERE id=1").run(Date.now() + LEASE_MS);
         return { revision };
       })
       .immediate();

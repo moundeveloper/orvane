@@ -34,6 +34,7 @@ export function connectMcpBridge(options: {
     }
     try {
       const response = await fetch("/__orvane/mcp", {
+        signal: AbortSignal.timeout(8000),
         cache: "no-store",
         credentials: "same-origin",
       });
@@ -116,7 +117,7 @@ export function connectMcpBridge(options: {
             }
             let reply: unknown;
             try {
-              if (closed || !options.writable())
+              if (closed || connection.readyState !== WebSocket.OPEN || !options.writable())
                 throw Error(
                   "This tab no longer owns editing. Call workspace_status to find the editing tab.",
                 );
@@ -182,6 +183,9 @@ export function connectMcpBridge(options: {
   }
   void connect();
   return {
+    relinquish() {
+      for (const socket of sockets.values()) socket.close();
+    },
     close() {
       closed = true;
       clearTimeout(timer);

@@ -1,75 +1,150 @@
-import { expect, test } from "./fixtures";
-import { emptyWorkspace } from "../src/model";
+﻿import { expect, test } from "./fixtures";
 
-// A window whose lease renewals stall (Orvane in the background, timers
-// throttled) lets its 15 s editing lease expire, and its next save is
-// refused. When nobody else took editing or saved in the meantime, it must
-// take editing back by itself instead of staying read-only until a restart.
-test("a window whose editing lease lapsed takes editing back when nobody else saved", async ({ page }) => {
-  test.setTimeout(120_000);
-  await page.addInitScript((data) => {
-    localStorage.setItem("orvane.examples.v1", "installed");
-    localStorage.setItem("orvane.workspace.v1", JSON.stringify(data));
-  }, emptyWorkspace());
-  await page.goto("/", { waitUntil: "domcontentloaded" });
-  const status = page.locator(".status-text");
-
-  // Renewals stop reaching the server, as when the window is throttled.
-  const stall = (route: import("@playwright/test").Route) => route.abort();
-  await page.route("**/__orvane/storage/lease", stall);
-  // The lease runs out; then a change is saved and refused.
-  await page.waitForTimeout(16_000);
-  await page.getByRole("button", { name: "Workspace options" }).click();
-  await page.keyboard.press("Escape");
-  await expect(status).toContainText("Editing ownership changed", { timeout: 40_000 });
-
-  // Renewals work again: editing comes back without a reload.
-  await page.unroute("**/__orvane/storage/lease", stall);
-  await expect(status).toHaveCount(0, { timeout: 15_000 });
-
-  // And edits save again.
-  await page.getByRole("button", { name: "Workspace options" }).click();
-  await page.getByRole("button", { name: "Action library", exact: true }).click();
-  const library = page.getByRole("region", { name: "Workspace action library" });
-  await expect(library).toBeVisible({ timeout: 60_000 });
-  await library.getByRole("button", { name: "New action" }).click();
-  await expect(library.locator(".action-library-item")).toHaveCount(1);
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "Workspace options" }).click();
-  await page.getByRole("button", { name: "Action library", exact: true }).click();
-  await expect(page.getByRole("region", { name: "Workspace action library" }).locator(".action-library-item")).toHaveCount(1, { timeout: 60_000 });
+test("failed autosaves retry without making the editor read-only", async ({
+  page,
+}) => {
+  await page.goto("/");
+  let failures = 0;
+  await page.route("**/__orvane/storage/state", async (route) => {
+    if (route.request().method() === "PUT" && failures++ < 2)
+      return route.fulfill({
+        status: 503,
+        json: { error: "temporary database failure" },
+      });
+    return route.continue();
+  });
+  await page
+    .getByRole("textbox", { name: "New task", exact: true })
+    .fill("retry this draft");
+  await expect
+    .poll(
+      async () => {
+        const state = await (
+          await page.request.get("/__orvane/storage/state")
+        ).json();
+        return JSON.stringify(state.data).includes("retry this draft");
+      },
+      { timeout: 12_000 },
+    )
+    .toBe(true);
+  expect(failures).toBeGreaterThanOrEqual(3);
+  await expect(page.locator("main")).toHaveAttribute("data-editable", "true");
 });
 
-test("a window that lost editing stays read-only when another window saved meanwhile", async ({ page }) => {
-  test.setTimeout(120_000);
-  await page.addInitScript((data) => {
-    localStorage.setItem("orvane.examples.v1", "installed");
-    localStorage.setItem("orvane.workspace.v1", JSON.stringify(data));
-  }, emptyWorkspace());
-  await page.goto("/", { waitUntil: "domcontentloaded" });
-  const status = page.locator(".status-text");
-  const stall = (route: import("@playwright/test").Route) => route.abort();
-  await page.route("**/__orvane/storage/lease", stall);
-  // The lease runs out; then a change is saved and refused.
-  await page.waitForTimeout(16_000);
-  await page.getByRole("button", { name: "Workspace options" }).click();
-  await page.keyboard.press("Escape");
-  await expect(status).toContainText("Editing ownership changed", { timeout: 40_000 });
-
-  // Another writer takes editing and saves while this window is cut off
-  // (same test workspace: page.request shares the page's namespace cookie).
+test("a successor's revision and an unsaved local edit survive automatic reacquisition", async ({
+  page,
+}) => {
+  await page.goto("/");
   const request = page.request;
+  const url = "/__orvane/storage/";
   const other = { client: "00000000-0000-4000-8000-000000000001" };
-  const state = await (await request.get("/__orvane/storage/state")).json();
-  expect((await (await request.post("/__orvane/storage/lease", { data: other })).json()).owned).toBe(true);
-  const saved = await request.put("/__orvane/storage/state", {
-    data: { ...other, data: state.data, expectedRevision: state.revision },
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
   });
-  expect(saved.ok()).toBe(true);
-  await request.post("/__orvane/storage/release", { data: other });
+  let intercepted!: (client: string) => void;
+  const client = new Promise<string>((resolve) => {
+    intercepted = resolve;
+  });
+  await page.route(
+    "**/__orvane/storage/state",
+    async (route) => {
+      intercepted(route.request().postDataJSON().client);
+      await pending;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  const field = page.getByRole("textbox", { name: "New task", exact: true });
+  await field.fill("local draft");
+  await request.post(url + "release", { data: { client: await client } });
+  expect(
+    (await (await request.post(url + "lease", { data: other })).json()).owned,
+  ).toBe(true);
+  const state = await (await request.get(url + "state")).json();
+  state.data.apps[0].name = "Other writer";
+  expect(
+    (
+      await request.put(url + "state", {
+        data: { ...other, expectedRevision: state.revision, data: state.data },
+      })
+    ).ok(),
+  ).toBe(true);
+  release();
+  await expect(page.locator("main")).toHaveAttribute("data-editable", "false");
+  await request.post(url + "release", { data: other });
+  await expect(page.locator("main")).toHaveAttribute("data-editable", "true");
+  await expect(field).toHaveValue("local draft");
+  await expect
+    .poll(async () => {
+      const saved = await (await request.get(url + "state")).json();
+      return (
+        saved.data.apps[0].name === "Other writer" &&
+        JSON.stringify(saved.data).includes("local draft")
+      );
+    })
+    .toBe(true);
+  expect((await (await request.get(url + "snapshot")).json()).data).toEqual(
+    state.data,
+  );
+});
 
-  // This window must not take over and overwrite that save.
-  await page.unroute("**/__orvane/storage/lease", stall);
-  await page.waitForTimeout(5_000);
-  await expect(status).toContainText("Editing ownership changed");
+test("a stale revision keeps the visible edit and checkpoints the conflicting value", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const request = page.request;
+  const url = "/__orvane/storage/";
+  let conflict = 0;
+  await page.route(
+    "**/__orvane/storage/state",
+    async (route) => {
+      const save = route.request().postDataJSON();
+      const editor = { client: save.client };
+      const other = { client: "00000000-0000-4000-8000-000000000002" };
+      // A short-lived offline writer finishes between browser heartbeats.
+      await request.post(url + "release", { data: editor });
+      expect(
+        (await (await request.post(url + "lease", { data: other })).json())
+          .owned,
+      ).toBe(true);
+      const shared = await (await request.get(url + "state")).json();
+      const input = shared.data.apps
+        .flatMap((app: { blocks: { kind: string }[] }) => app.blocks)
+        .find((block: { label: string }) => block.label === "New task");
+      input.value = "other edit";
+      expect(
+        (
+          await request.put(url + "state", {
+            data: {
+              ...other,
+              expectedRevision: shared.revision,
+              data: shared.data,
+            },
+          })
+        ).ok(),
+      ).toBe(true);
+      await request.post(url + "release", { data: other });
+      expect(
+        (await (await request.post(url + "lease", { data: editor })).json())
+          .owned,
+      ).toBe(true);
+      const response = await route.fetch();
+      conflict = response.status();
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  const field = page.getByRole("textbox", { name: "New task", exact: true });
+  await field.fill("my visible edit");
+  await expect.poll(() => conflict).toBe(409);
+  await expect
+    .poll(async () =>
+      JSON.stringify((await (await request.get(url + "state")).json()).data),
+    )
+    .toContain("my visible edit");
+  await expect(field).toHaveValue("my visible edit");
+  expect(
+    JSON.stringify((await (await request.get(url + "snapshot")).json()).data),
+  ).toContain("other edit");
 });
