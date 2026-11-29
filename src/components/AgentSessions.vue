@@ -2089,18 +2089,27 @@ async function runCommand(
     if (ticket === revision) showRunError(error);
   }
 }
-async function read(older = false, includeRun = false) {
+let latestRead: { generation: number; key: string; revision: string } | undefined;
+async function read(older = false, includeRun = false, pollLatest = false) {
   if (!active.value) return;
   const key = active.value,
     gen = generation;
   const box = chat.value,
-    oldHeight = box?.scrollHeight || 0;
-  const data = await agentRequest<AgentSessionRead>("read", {
+    oldHeight = older ? box?.scrollHeight || 0 : 0;
+  const ifRevision = pollLatest && latestRead?.generation === gen &&
+    latestRead.key === key && !pendingReveals.has(key) ? latestRead.revision : "";
+  const data = await agentRequest<AgentSessionRead | { unchanged: true }>("read", {
     key,
+    ...(!older ? { ifRevision } : {}),
     ...(includeRun ? { includeRun: true } : {}),
     ...(older && before.value ? { before: before.value } : {}),
   });
   if (gen !== generation || key !== active.value) return;
+  if ("unchanged" in data) {
+    error.value = "";
+    return;
+  }
+  latestRead = !older && data.revision ? { generation: gen, key, revision: data.revision } : undefined;
   if (!sessions.value.some((session) => session.key === key))
     sessions.value = [data.session, ...sessions.value];
   const fresh = new Map(data.messages.map((m) => [m.id, m]));
@@ -2222,7 +2231,7 @@ async function poll() {
           await select(active.value);
       }
       if (active.value && !busy.value && !loading.value && !olderBusy.value)
-        await read();
+        await read(false, false, true);
     }
   } catch (e) {
     error.value = e instanceof Error ? e.message : "Session updates paused.";

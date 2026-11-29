@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readdir, open, stat, realpath } from "node:fs/promises";
 import { createReadStream, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -15,10 +16,11 @@ import { stepInput, stepOutput } from "./step-details.ts";
 import { claudeContext, codexContext, type AgentContext } from "../src/agentSessions.ts";
 
 const keySchema = z.string().min(1).max(1000);
+const defaultPageSize = 60;
 const readSchema = z.object({
   key: keySchema,
   before: z.string().max(300).optional(),
-  limit: z.number().int().min(1).max(100).default(60),
+  limit: z.number().int().min(1).max(100).default(defaultPageSize),
 });
 export const visualTargetSchema = z.object({
   sessionId: z.string().min(1).max(200),
@@ -40,6 +42,7 @@ export const visualUpdateSchema = visualTargetSchema.extend({
   parts: z.array(expositionPartSchema).min(1).max(12).optional(),
 });
 type Cache = {
+  id: string;
   offset: number;
   size: number;
   mtime: number;
@@ -526,6 +529,7 @@ export class SessionTranscripts {
       (info.size === c.size && info.mtimeMs !== c.mtime)
     ) {
       c = {
+        id: randomUUID(),
         offset: 0,
         size: 0,
         mtime: 0,
@@ -608,6 +612,22 @@ export class SessionTranscripts {
   async read(args: unknown) {
     const { key, before, limit } = readSchema.parse(args),
       cache = await this.refresh(key);
+    return this.page(key, cache, limit, before);
+  }
+
+  async readLatest(key: string, since: string) {
+    const cache = await this.refresh(key);
+    // Every visual insert or update increments this sum, including writes
+    // made by another process using the same workspace database.
+    const { total } = this.db.prepare(
+      "SELECT COALESCE(SUM(revision), 0) AS total FROM claude_visuals WHERE session_key = ?",
+    ).get(key) as { total: number };
+    const revision = [cache.id, cache.size, cache.mtime, this.files.get(key)!.info.updatedAt, total].join("/");
+    if (since === revision) return { unchanged: true as const };
+    return { ...this.page(key, cache, defaultPageSize), revision };
+  }
+
+  private page(key: string, cache: Cache, limit: number, before?: string) {
     const end = before
       ? cache.messages.findIndex((m) => m.id === before)
       : cache.messages.length;

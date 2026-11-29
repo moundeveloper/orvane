@@ -2,7 +2,7 @@
 import { computed, ref } from "vue";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
-import { api as fileRequest } from "./files/explorer";
+import { checkMessagePath } from "../messagePaths";
 import ImagePeek, { type PeekImage } from "./ImagePeek.vue";
 import { replyPictureUrl, isReplyPicture } from "../agentSessions";
 
@@ -15,25 +15,15 @@ defineOptions({ inheritAttrs: false });
 // only once the path is known to exist. Shared by every message.
 const known = new Map<string, boolean | null>();
 const version = ref(0);
-let pending = new Set<string>();
-let checking: ReturnType<typeof setTimeout> | undefined;
+const pending = new Set<string>();
 function check(path: string) {
   if (known.has(path) || pending.has(path)) return;
   pending.add(path);
-  checking ??= setTimeout(async () => {
-    const batch = [...pending];
-    pending = new Set();
-    checking = undefined;
-    try {
-      const { entries } = await fileRequest<{
-        entries: { dir: boolean | null }[];
-      }>("exists", { paths: batch });
-      batch.forEach((path, index) => known.set(path, entries[index]?.dir ?? null));
-    } catch {
-      for (const path of batch) known.set(path, null);
-    }
+  checkMessagePath(path, (directory) => {
+    pending.delete(path);
+    known.set(path, directory);
     version.value++;
-  }, 60);
+  });
 }
 const absolutePath = /^(?:[a-z]:[\\/]|\\\\)/i;
 function localPath(raw: string) {

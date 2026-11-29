@@ -212,6 +212,7 @@ export interface AgentMessage {
   lastId?: string;
 }
 export interface AgentSessionRead {
+  revision?: string;
   run?: AgentRun | null;
   /** Context use after the newest reply that reported it. */
   context?: AgentContext | null;

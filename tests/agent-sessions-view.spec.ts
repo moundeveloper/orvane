@@ -44,6 +44,39 @@ const view = () => ({
   ],
 });
 
+test("a long idle chat shares file lookups and keeps its history on small poll replies", async ({ page, context }) => {
+  test.setTimeout(90000);
+  const namespace = (await context.cookies()).find(c => c.name === "orvane-test-workspace")!.value;
+  const project = join(process.cwd(), ".orvane", "tests", namespace);
+  const folder = join(project, "claude-projects", "performance");
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(project, "guide.md"), "Guide");
+  const record = (index: number, type: string, content: string) => JSON.stringify({
+    uuid: type + index, type, sessionId, cwd: project,
+    timestamp: "2026-11-06T10:00:00Z", message: { content },
+  });
+  const lines = Array.from({ length: 30 }, (_, index) => [
+    record(index, "user", "Probe file links " + index),
+    record(index, "assistant", "Read [guide.md](guide.md). " + "Some project context. ".repeat(80)),
+  ].join("\n"));
+  await writeFile(join(folder, sessionId + ".jsonl"), lines.join("\n") + "\n");
+  let probes = 0;
+  page.on("request", request => {
+    if (request.url().endsWith("/files/exists")) probes++;
+  });
+  await page.addInitScript(() => localStorage.setItem("orvane.examples.v1", "installed"));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Workspace options", exact: true }).click();
+  await page.getByRole("button", { name: "Create Agent sessions", exact: true }).click();
+  await page.getByRole("button", { name: /Probe file links 0/ }).click();
+  const links = page.locator(".cs-assistant").getByRole("link", { name: "guide.md", exact: true });
+  await expect(links).toHaveCount(30);
+  expect(probes).toBe(1);
+  const idle = await page.waitForResponse(res => res.url().endsWith("/agents/read"));
+  expect(await idle.json()).toEqual({ unchanged: true });
+  await expect(links).toHaveCount(30);
+});
+
 test("Claude messages render Markdown safely and modifier-wheel zoom works over the chat", async ({
   page,
   context,
@@ -419,6 +452,11 @@ test("Claude app shows sessions and anchors live visual revisions without mixing
     await expect(app.locator(".cs-message")).toHaveCount(2);
     await expect(app.locator(".cs-assistant .exposition")).toHaveCount(1);
     await expect(app.getByText("custrecord_enabled")).toBeVisible();
+    const idle = await page.waitForResponse(async response =>
+      response.url().endsWith("/agents/read") && (await response.json()).unchanged === true,
+      { timeout: 8000 },
+    );
+    expect(await idle.json()).toEqual({ unchanged: true });
     await app.getByLabel("Field present").first().uncheck();
     await expect(app.locator(".ex-result")).toContainText(
       "active field is missing",

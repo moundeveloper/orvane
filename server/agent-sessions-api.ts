@@ -645,7 +645,12 @@ export function agentSessionsApi(directory: string): Plugin {
         return reply(200, { path: await transcripts(value).file(value) });
       }
       if (op === "read") {
-        const data = await transcripts(key.parse(args.key)).read(args);
+        const value = key.parse(args.key);
+        const source = transcripts(value);
+        const data = typeof args.ifRevision === "string" && !args.before && args.limit === undefined
+          ? await source.readLatest(value, args.includeRun === true ? "" : args.ifRevision)
+          : await source.read(args);
+        if ("unchanged" in data) return reply(200, data);
         if (args.includeRun === true)
           return reply(200, {
             ...data,
