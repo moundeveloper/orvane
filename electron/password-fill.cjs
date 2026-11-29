@@ -32,12 +32,11 @@ if (window.top === window) {
   /** The login form on the page: a password field (and its username), or a
    * username-only first step of a two-step sign-in. */
   function loginFields() {
-    const password = passwordFields().find((el) => !isNew(el));
+    const passwords = passwordFields();
+    const password = passwords.find((el) => !isNew(el));
     if (password) return { password, username: usernameFor(password) };
-    if (passwordFields().length) return;
-    const username = [...document.querySelectorAll("input")].find(
-      (el) => textLike(el) && tokens(el).split(/\s+/).includes("username"),
-    );
+    if (passwords.length) return;
+    const username = [...document.querySelectorAll('input[autocomplete~="username" i]')].find(textLike);
     return username && { username };
   }
 
@@ -168,6 +167,7 @@ if (window.top === window) {
     else show(field);
   }
   const isLoginField = (el) => {
+    if (!(el instanceof HTMLInputElement)) return false;
     const fields = loginFields();
     return !!el && (el === fields?.password || el === fields?.username);
   };

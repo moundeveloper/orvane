@@ -1796,6 +1796,14 @@ function userParts(text: string) {
     continued: reference?.[1] ?? "",
   };
 }
+// Streaming and typing both redraw the chat. Derive history from the
+// transcript so those updates keep each tool strip's props stable.
+const transcriptRows = computed(() => messages.value.map((message, index) => ({
+  message,
+  stamp: time(message.at),
+  parts: message.role === "user" ? userParts(message.text) : null,
+  steps: message.tools.length ? toolSteps(message, index === messages.value.length - 1) : null,
+})));
 const peek = ref<{ items: PeekImage[]; index: number } | null>(null);
 let peekTrigger: HTMLElement | null = null;
 function openPictures(list: { path: string; src: string }[], index: number) {
@@ -3094,7 +3102,7 @@ onBeforeUnmount(() => {
                 {{ warning }}
               </p>
               <article
-                v-for="(m, index) in messages"
+                v-for="({ message: m, stamp, parts, steps }, index) in transcriptRows"
                 :key="m.id"
                 :data-message-id="m.id"
                 class="cs-message"
@@ -3107,7 +3115,7 @@ onBeforeUnmount(() => {
                   <strong>{{
                     m.role === "user" ? "You" : agentNames[provider]
                   }}</strong
-                  ><time>{{ time(m.at) }}</time>
+                  ><time>{{ stamp }}</time>
                   <button
                     v-if="m.role === 'user' && checkpointOf.get(m.id)"
                     type="button"
@@ -3128,28 +3136,28 @@ onBeforeUnmount(() => {
                 <!-- The reply's tool calls, folded into a time strip above its text. -->
                 <AgentRunActivity
                   @view-image="openViewedImage"
-                  v-if="m.tools.length || index === runStripAt"
+                  v-if="steps || index === runStripAt"
                   class="cs-tool-steps"
                   strip
                   collapsed
-                  :items="m.tools.length ? toolSteps(m, index === messages.length - 1) : run!.activities!"
+                  :items="steps ?? run!.activities!"
                 />
                 <!-- A message's pasted pictures above its text, as sent. -->
-                <ul v-if="m.role === 'user' && userParts(m.text).pictures.length" class="cs-pictures cs-sent-pictures" aria-label="Pictures sent">
-                  <li v-for="(picture, index) in userParts(m.text).pictures" :key="picture.path">
+                <ul v-if="parts?.pictures.length" class="cs-pictures cs-sent-pictures" aria-label="Pictures sent">
+                  <li v-for="(picture, index) in parts.pictures" :key="picture.path">
                     <button type="button" class="cs-picture" :aria-label="`Open ${picture.path}`"
-                      @click="openPictures(userParts(m.text).pictures, index)"><img :src="picture.src" alt="" /></button>
+                      @click="openPictures(parts.pictures, index)"><img :src="picture.src" alt="" /></button>
                   </li>
                 </ul>
                 <ChatMarkdown
-                  v-if="m.role === 'user' ? userParts(m.text).text.trim() : m.text"
+                  v-if="parts ? parts.text.trim() : m.text"
                   class="cs-message-text"
-                  :text="m.role === 'user' ? userParts(m.text).text : m.text"
+                  :text="parts?.text ?? m.text"
                   :base="selected?.project || run?.folder"
                 />
-                <button v-if="m.role === 'user' && userParts(m.text).continued" type="button" class="cs-sent-ref"
+                <button v-if="parts?.continued" type="button" class="cs-sent-ref"
                   :title="fromSource ? `Open ${fromSource.title}` : undefined" :disabled="!fromSource" @click="openSource()">
-                  <Icon name="agent-sessions" :size="12" /><b>@{{ userParts(m.text).continued }}</b>full transcript
+                  <Icon name="agent-sessions" :size="12" /><b>@{{ parts.continued }}</b>full transcript
                 </button>
                 <span v-if="m.truncated" class="cs-muted"
                   >Message shortened for display. The transcript is

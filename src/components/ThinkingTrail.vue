@@ -130,17 +130,24 @@ function describe(item: AgentActivity): Step {
 
 type Entry = (Step & { text?: undefined }) | { id: string; text: string };
 /** Steps and text parts in the order they happened. */
-const entries = computed((): Entry[] => {
-  const texts = (props.texts ?? []).filter((part) => part.text.trim());
+const entries = computed(() => {
   const ids = new Set(props.items.map((item) => item.id));
-  const textAfter = (after: string) =>
-    texts.flatMap((part, index) => (part.after === after ? [{ id: `text:${index}`, text: part.text }] : []));
+  const byStep = new Map<string, Entry[]>();
+  const list: (AgentActivity | Entry)[] = [];
   // Parts whose step scrolled out of the run's list go first.
-  const list: Entry[] = texts.flatMap((part, index) =>
-    part.after && !ids.has(part.after) ? [{ id: `text:${index}`, text: part.text }] : [],
-  );
-  list.push(...textAfter(""));
-  for (const item of props.items) list.push(describe(item), ...textAfter(item.id));
+  let index = 0;
+  for (const part of props.texts ?? []) {
+    if (!part.text.trim()) continue;
+    const entry = { id: `text:${index++}`, text: part.text };
+    if (part.after && !ids.has(part.after)) list.push(entry);
+    else {
+      const group = byStep.get(part.after);
+      if (group) group.push(entry);
+      else byStep.set(part.after, [entry]);
+    }
+  }
+  list.push(...(byStep.get("") ?? []));
+  for (const item of props.items) list.push(item, ...(byStep.get(item.id) ?? []));
   if (props.status && !props.items.some((item) => item.status === "running"))
     list.push({ id: "status", status: "running", title: props.status, mono: false, detail: "", files: [] });
   return list;
@@ -149,7 +156,9 @@ const entries = computed((): Entry[] => {
 const shown = 6;
 const all = ref(false);
 const hidden = computed(() => (all.value ? 0 : Math.max(0, entries.value.length - shown)));
-const visible = computed(() => entries.value.slice(hidden.value));
+const visible = computed((): Entry[] => entries.value.slice(hidden.value).map(
+  (entry) => "kind" in entry ? describe(entry) : entry,
+));
 /** A step is working: the helix stands in its place on the rail, so the
  * head below the trail keeps only its label and time (slot prop). */
 const stepWorking = computed(() => visible.value.some((entry) => entry.text === undefined && entry.status === "running"));

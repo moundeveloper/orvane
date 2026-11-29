@@ -136,6 +136,26 @@ test("Claude messages render Markdown safely and modifier-wheel zoom works over 
     "const withholdingApplies",
   );
   await expect(message.locator("h2")).toHaveText("Why the totals differ");
+  // Typing updates the composer while the transcript stays the same.
+  const reformatted = await app.getByRole("textbox", { name: "Message", exact: true }).evaluate(async (field) => {
+    const original = Date.prototype.toLocaleString;
+    let count = 0;
+    Date.prototype.toLocaleString = function (...args) {
+      if (this.getTime() === Date.parse("2026-11-06T10:00:00Z")) count++;
+      return original.apply(this, args);
+    };
+    try {
+      for (const draft of ["h", "hi", ""]) {
+        (field as HTMLTextAreaElement).value = draft;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        await Promise.resolve();
+      }
+      return count;
+    } finally {
+      Date.prototype.toLocaleString = original;
+    }
+  });
+  expect(reformatted).toBe(0);
   expect(await message.locator("script,img,iframe,[onerror]").count()).toBe(0);
   expect(
     await page.evaluate(
