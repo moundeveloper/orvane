@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -68,6 +69,68 @@ test("comp_shader renders a still and a seamless loop, comp_view draws the stack
   }
 });
 
+/** RGB bytes of an image scaled to w×h (optionally cropped first), read through ffmpeg. */
+function pixels(file: string, w: number, h: number, crop?: string) {
+  const vf = (crop ? `crop=${crop},` : "") + `scale=${w}:${h}:flags=area`;
+  return execFileSync(process.env.ORVANE_FFMPEG || "ffmpeg", ["-v", "error", "-i", file, "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+}
+const meanDiff = (a: Buffer, b: Buffer) => a.reduce((s, v, i) => s + Math.abs(v - b[i]!), 0) / a.length;
+
+test("comp_shader samples comp images as inputs, with y up like uv", async () => {
+  test.setTimeout(180_000);
+  const dir = await mkdtemp(join(tmpdir(), "orvane-comp-"));
+  const comps = new CompService(dir);
+  try {
+    // top half red, bottom half blue
+    await comps.shader("plate", { glsl: "vec4 plate(vec2 uv,float t,float px){return uv.y>0.?vec4(1,0,0,1):vec4(0,0,1,1);}", out: "src.png", width: 64, height: 32 });
+    // copy it, and a mirrored copy (st.y flipped)
+    await comps.shader("plate", { glsl: "vec4 plate(vec2 uv,float t,float px){return texture(src,rectST(uv));}", out: "same.png", width: 64, height: 32, inputs: { src: "src.png" } });
+    await comps.shader("plate", { glsl: "vec4 plate(vec2 uv,float t,float px){vec2 s=rectST(uv);return src_size.x==64.?texture(src,vec2(s.x,1.-s.y)):vec4(0,1,0,1);}", out: "flip.png", width: 64, height: 32, inputs: { src: "src.png" } });
+    const top = (f: string) => [...pixels(comps.asset("plate", f), 1, 1, "64:12:0:0")];
+    expect(top("same.png")[0]).toBeGreaterThan(200); // red on top
+    expect(top("same.png")[2]).toBeLessThan(50);
+    expect(top("flip.png")[2]).toBeGreaterThan(200); // blue on top, and src_size was right
+    expect(top("flip.png")[1]).toBeLessThan(50);
+    await expect(comps.shader("plate", { glsl: "vec4 plate(vec2 uv,float t,float px){return vec4(1);}", out: "x.png", width: 16, height: 16, inputs: { src: "missing.png" } })).rejects.toThrow("not in the comp's assets");
+  } finally {
+    await comps.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("warp motion bends an image layer on the GPU, keeps the pinned edge, and comp_compare measures it", async () => {
+  test.setTimeout(180_000);
+  const dir = await mkdtemp(join(tmpdir(), "orvane-comp-"));
+  const comps = new CompService(dir);
+  try {
+    await comps.shader("plate", { glsl: "vec4 plate(vec2 uv,float t,float px){return vec4(vec3(step(.5,fract(uv.x*12.))),1.);}", out: "stripes.png", width: 640, height: 360 });
+    const frame = async (warp?: Record<string, unknown>) => {
+      await comps.write("plate", { width: 640, height: 360, duration: 8, background: "#808080", layers: [{ id: "s", kind: "image", src: "stripes.png", x: 0, y: 0, w: 640, h: 360, ...(warp ? { motion: { warp } } : {}) }] });
+      const v = await comps.view("plate", { t: 1, width: 640 });
+      expect(v.errors).toEqual([]);
+      const file = join(dir, `f${Math.random().toString(36).slice(2)}.png`);
+      await writeFile(file, v.png);
+      return { top: pixels(file, 64, 6, "640:60:0:0"), bottom: pixels(file, 64, 6, "640:60:0:300") };
+    };
+    const plain = await frame();
+    const still = await frame({ amp: 0, period: 4 });
+    const moving = await frame({ amp: 40, period: 4, waves: 1, angle: 0, pin: "top", shade: 0 });
+    // amp 0 draws the image unchanged; amp 40 pinned at the top bends the bottom, not the top
+    expect(meanDiff(plain.top, still.top)).toBeLessThan(6);
+    expect(meanDiff(plain.bottom, still.bottom)).toBeLessThan(6);
+    expect(meanDiff(plain.top, moving.top)).toBeLessThan(25);
+    expect(meanDiff(plain.bottom, moving.bottom)).toBeGreaterThan(40);
+
+    const cmp = await comps.compare("plate", { reference: "stripes.png", t: 1, height: 200 });
+    expect(cmp.png.subarray(1, 4).toString()).toBe("PNG");
+    expect(cmp.report).toContain("edge density");
+    expect(cmp.report).toContain("Comp minus reference");
+  } finally {
+    await comps.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("comp_blender renders a scene headless into the comp's assets", async () => {
   test.skip(!findBlender(), "Blender is not installed");
   test.setTimeout(240_000);
@@ -100,7 +163,7 @@ test("the MCP server lists the comp tools and exports a comp into a Lab round", 
   await client.connect(transport);
   try {
     const names = (await client.listTools()).tools.map((t) => t.name);
-    for (const n of ["comp_list", "comp_get", "comp_write", "comp_shader", "comp_blender", "comp_encode", "comp_view", "comp_perf", "comp_export_lab"]) expect(names).toContain(n);
+    for (const n of ["comp_list", "comp_get", "comp_write", "comp_shader", "comp_blender", "comp_encode", "comp_view", "comp_compare", "comp_perf", "comp_export_lab"]) expect(names).toContain(n);
     const call = async (name: string, args: Record<string, unknown>) => {
       const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { type: string; text?: string }[] };
       if (r.isError) throw Error(r.content[0]?.text);

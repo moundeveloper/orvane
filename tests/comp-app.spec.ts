@@ -123,3 +123,38 @@ test("a comp created while the app is open shows up in the comp picker", async (
     await rm(join(dir, "comp"), { recursive: true, force: true });
   }
 });
+
+test("the inspector adds, tunes and removes a warp on an image layer", async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 950 });
+  await page.goto("/");
+  const { comps, dir } = await seed(page);
+  try {
+    await page.getByRole("button", { name: "Workspace options" }).click();
+    await page.getByRole("button", { name: "Create Comp", exact: true }).click();
+    const app = page.locator(".cp").last();
+    const rows = app.getByRole("listbox", { name: "Layers" }).getByRole("option");
+    await expect(rows).toHaveCount(3, { timeout: 20_000 });
+    await rows.nth(2).click();
+    await expect(app.locator(".cp-ititle")).toHaveText("Sky plate");
+    // Add warp: the layer is redrawn on a GPU mesh (a canvas instead of an img) and comp.json gets the defaults.
+    await app.getByRole("button", { name: "Add warp" }).click();
+    await expect.poll(async () => (await comps.get("demo")).layers.find((l) => l.id === "sky")?.motion?.warp).toMatchObject({ amp: 20, pin: "top" });
+    await expect(app.locator("[data-layer=sky] canvas")).toHaveCount(1);
+    await expect(app.locator(".cp-motion .cp-mh")).toContainText("Warp");
+    // Pin through the custom select, shading with the slider keys.
+    await app.getByRole("combobox", { name: "Pinned edge" }).click();
+    await page.getByRole("option", { name: "Pinned left" }).click();
+    await expect.poll(async () => (await comps.get("demo")).layers.find((l) => l.id === "sky")?.motion?.warp?.pin).toBe("left");
+    const shade = app.getByRole("slider", { name: "Fold shading" });
+    await shade.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(async () => (await comps.get("demo")).layers.find((l) => l.id === "sky")?.motion?.warp?.shade).toBe(0.26);
+    // Remove: back to a plain image.
+    await app.getByRole("button", { name: "Remove warp" }).click();
+    await expect.poll(async () => (await comps.get("demo")).layers.find((l) => l.id === "sky")?.motion?.warp).toBeUndefined();
+    await expect(app.locator("[data-layer=sky] img")).toHaveCount(1);
+  } finally {
+    await comps.close();
+    await rm(join(dir, "comp"), { recursive: true, force: true });
+  }
+});

@@ -23,8 +23,17 @@ const motion = z
     sway: z.object({ deg: z.number(), period: z.number().positive(), origin: z.string().optional() }).optional(),
     pulse: z.object({ min: z.number().min(0).max(1), max: z.number().min(0).max(1), period: z.number().positive() }).optional(),
     scale: z.object({ amount: z.number(), period: z.number().positive() }).optional(),
+    warp: z.object({
+      amp: z.number().min(-400).max(400).default(20).describe("Reach of the wave in px at the free edge"),
+      period: z.number().positive().default(8),
+      waves: z.number().min(0).max(12).default(1.5).describe("Wavelengths across the layer"),
+      angle: z.number().default(0).describe("Direction the wave travels, degrees (0 = left to right, 90 = top to bottom)"),
+      pin: z.enum(["top", "bottom", "left", "right", "none"]).default("top").describe("Edge that stays fixed"),
+      shade: z.number().min(0).max(1).default(0.25).describe("Light and shadow on the folds"),
+      grid: z.number().int().min(4).max(96).optional(),
+    }).optional(),
   })
-  .describe("Periodic motion in seconds: drift (px, sine), sway (skewX degrees), pulse (opacity range), scale (breathing)");
+  .describe("Periodic motion in seconds: drift (px, sine), sway (skewX degrees), pulse (opacity range), scale (breathing), warp (image layers only: the picture bends on a live GPU mesh like cloth in a breeze, pinned at one edge, seamless when the comp duration is a multiple of its period)");
 const layer = z.object({
   id: z.string().min(1).max(60),
   name: z.string().max(60).optional(),
@@ -94,6 +103,7 @@ export function registerCompTools(server: McpServer, directory: string) {
       "Helpers already defined: h2(ivec2) hash, h1(float), vn(vec2[,ivec2 period]) value noise, fbm(vec2,[ivec2 period,] int octaves), stars(uv, cellsPerUnit, probability, px).",
       "For a seamless loop translate periodic noise by whole periods over t (fbm with a period), never by fractions. rect [x0,y0,x1,y1] renders only part of design space (e.g. a region around one element at the same scale).",
       "frames=1 with out .png/.jpg/.webp gives a still (supersampled 2x); frames>1 with out .webm/.mp4 gives a loop and reports the seam (seamless when the last→first difference is close to a normal frame step).",
+      "inputs {name: asset path} gives the shader images from the comp's assets as `uniform sampler2D name` (straight alpha, mipmapped, clamped) with `vec2 name_size` in pixels; sample with texture(name, st) where st is 0..1 with y up. rectST(uv) maps uv to 0..1 across rect, so texture(name, rectST(uv)) lays an image over the rendered area: use it to warp painted plates, mirror and ripple a reflection, or bake glow from a layer.",
     ].join(" "),
     inputSchema: {
       id,
@@ -107,6 +117,8 @@ export function registerCompTools(server: McpServer, directory: string) {
       supersample: z.number().min(1).max(3).optional(),
       crf: z.number().int().min(10).max(50).optional(),
       alpha: z.boolean().optional().describe("Keep alpha (WebP still or VP9 with alpha)"),
+      inputs: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,30}$/), z.string().min(1).max(400)).optional()
+        .describe("Images from the comp's assets as sampler2D uniforms, e.g. {\"drape\": \"plates/drape.webp\"}"),
     },
     annotations: { destructiveHint: true, openWorldHint: false },
   }, async ({ id, ...o }) => guarded(async () => ok(await comps.shader(id, o))));
@@ -150,6 +162,24 @@ export function registerCompTools(server: McpServer, directory: string) {
   }, async ({ id, t, width }) => guarded(async () => {
     const r = await comps.view(id, { t, width });
     return { content: [text(`${id} at t=${t ?? 0}s${r.errors.length ? "\nPage errors:\n" + r.errors.slice(0, 5).join("\n") : ""}`), { type: "image" as const, data: r.png.toString("base64"), mimeType: "image/png" }] };
+  }));
+
+  server.registerTool("comp_compare", {
+    description: [
+      "Compare the composition at time t with a reference image (a path inside the comp's assets, e.g. _ref.png): returns the two side by side at the same height and numbers that catch style drift.",
+      "Numbers for each: mean brightness, contrast (luminance spread), saturation, share of dark / mid / light pixels, mean hue of saturated pixels, edge density (how much fine detail and texture there is), and a 6-colour palette; then the differences.",
+      "Use it after comp_view to check the comp still has the reference's palette, key and finish (e.g. a painting with soft gradients has a much lower edge density than a photographic plate).",
+    ].join(" "),
+    inputSchema: {
+      id,
+      reference: z.string().min(1).max(400).describe("Reference image inside the comp's assets"),
+      t: z.number().min(0).max(3600).optional(),
+      height: z.number().int().min(200).max(1080).optional().describe("Height of each side, default 540"),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async ({ id, reference, t, height }) => guarded(async () => {
+    const r = await comps.compare(id, { reference, t, height });
+    return { content: [text(r.report), { type: "image" as const, data: r.png.toString("base64"), mimeType: "image/png" }] };
   }));
 
   server.registerTool("comp_perf", {

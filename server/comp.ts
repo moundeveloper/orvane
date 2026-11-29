@@ -255,10 +255,20 @@ export class CompService {
    * px is one pixel in uv units. Output: a still PNG (frames=1), or frames encoded
    * to a seamless WebM / PNG sequence.
    */
-  async shader(id: string, o: { glsl: string; out: string; width: number; height: number; frames?: number; fps?: number; rect?: [number, number, number, number]; supersample?: number; crf?: number; alpha?: boolean }) {
+  async shader(id: string, o: { glsl: string; out: string; width: number; height: number; frames?: number; fps?: number; rect?: [number, number, number, number]; supersample?: number; crf?: number; alpha?: boolean; inputs?: Record<string, string> }) {
     const frames = Math.max(1, Math.min(1800, o.frames ?? 1)), ss = Math.max(1, Math.min(3, o.supersample ?? (frames > 1 ? 1.5 : 2)));
     const rw = Math.round(o.width * ss), rh = Math.round(o.height * ss);
     const aspect = o.width / o.height, rect = o.rect ?? [-aspect / 2, -0.5, aspect / 2, 0.5];
+    // image inputs travel as data URLs so the about:blank render page can upload them
+    const inputs: { name: string; url: string }[] = [];
+    for (const [name, rel] of Object.entries(o.inputs ?? {})) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,30}$/.test(name)) throw Error(`Input name "${name}" must be a GLSL identifier.`);
+      const file = this.asset(id, rel);
+      if (!fs.existsSync(file)) throw Error(`Input "${name}": ${rel} is not in the comp's assets.`);
+      const type = MIME[path.extname(file).toLowerCase()];
+      if (!type?.startsWith("image/") || type === "image/x-exr") throw Error(`Input "${name}": use a PNG, JPG or WebP image.`);
+      inputs.push({ name, url: `data:${type};base64,${(await fsp.readFile(file)).toString("base64")}` });
+    }
     const out = this.asset(id, o.out);
     await fsp.mkdir(path.dirname(out), { recursive: true });
     const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "orvane-comp-"));
@@ -271,7 +281,7 @@ export class CompService {
         page.on("console", (m) => { if (m.type() === "error" || /error/i.test(m.text())) log.push(m.text()); });
         try {
           await page.setContent("<canvas id=c></canvas>");
-          renderer = await page.evaluate<string>(`(${SETUP})(${JSON.stringify({ w: rw, h: rh, src: GLSL_PRELUDE + "\n" + o.glsl, rect })})`);
+          renderer = await page.evaluate<string>(`(${SETUP})(${JSON.stringify({ w: rw, h: rh, src: GLSL_PRELUDE + "\n" + o.glsl, rect, inputs })})`);
           let failed = false;
           for (let i = 0; i < frames; i++) {
             const data = await page.evaluate<string | null>(`window.draw(${i / frames})`);
@@ -399,6 +409,38 @@ export class CompService {
       await page.close().catch(() => undefined);
     }
   }
+  /** The comp at time t next to a reference image, with palette and finish statistics for both. */
+  async compare(id: string, o: { reference: string; t?: number; height?: number }) {
+    const comp = await this.get(id);
+    const ref = this.asset(id, o.reference);
+    if (!fs.existsSync(ref)) throw Error(`${o.reference} is not in the comp's assets.`);
+    const height = o.height ?? 540;
+    const frame = await this.view(id, { t: o.t, width: Math.round((height * comp.width) / comp.height), height });
+    const [browser, { base }] = await Promise.all([this.launch(), this.server()]);
+    const page = await browser.newPage({ viewport: { width: 64, height: 64 } });
+    try {
+      await page.goto(`${base}/player.js`, { waitUntil: "load" });
+      const refUrl = `${base}/c/${id}/assets/${o.reference.split("/").map(encodeURIComponent).join("/")}`;
+      const r = await page.evaluate<{ png: string; a: Stats; b: Stats }>(`(${COMPARE})(${JSON.stringify({ frame: "data:image/png;base64," + frame.png.toString("base64"), ref: refUrl, height })})`);
+      const fmt = (s: Stats) => [
+        `brightness ${s.brightness}  contrast ${s.contrast}  saturation ${s.saturation}`,
+        `dark/mid/light ${s.dark}% / ${s.mid}% / ${s.light}%  hue ${s.hue === null ? "neutral" : s.hue + "°"}  edge density ${s.edges}`,
+        `palette ${s.palette.join(" ")}`,
+      ].join("\n  ");
+      const d = (k: "brightness" | "contrast" | "saturation" | "edges") => { const v = +(r.b[k] - r.a[k]).toFixed(3); return `${k} ${v > 0 ? "+" : ""}${v}`; };
+      const report = [
+        `Left: reference ${o.reference}. Right: ${id} at t=${o.t ?? 0}s.`,
+        `Reference:\n  ${fmt(r.a)}`,
+        `Comp:\n  ${fmt(r.b)}`,
+        `Comp minus reference: ${d("brightness")}, ${d("contrast")}, ${d("saturation")}, ${d("edges")}.`,
+        "Brightness, contrast and saturation run 0-1. Edge density is the mean luminance gradient at a fixed 360 px height: higher means more fine texture and hard detail.",
+        ...(frame.errors.length ? ["Page errors:", ...frame.errors.slice(0, 5)] : []),
+      ].join("\n");
+      return { png: Buffer.from(r.png.split(",")[1]!, "base64"), report };
+    } finally {
+      await page.close().catch(() => undefined);
+    }
+  }
   /** Measures playback in headless Chrome on this machine's GPU for a few seconds. */
   async perf(id: string, seconds = 4) {
     const comp = await this.get(id);
@@ -459,14 +501,66 @@ window.__scene = { seek: (s) => ctl.seek(s), ctl };
   }
 }
 
+type Stats = { brightness: number; contrast: number; saturation: number; dark: number; mid: number; light: number; hue: number | null; edges: number; palette: string[] };
+// Runs inside the headless page: puts reference and frame side by side and measures both.
+const COMPARE = `async ({ frame, ref, height }) => {
+  const load = async (src) => { const i = new Image(); i.src = src; await i.decode(); return i; };
+  const [b, a] = await Promise.all([load(frame), load(ref)]);
+  const wa = Math.round(a.naturalWidth * height / a.naturalHeight), wb = Math.round(b.naturalWidth * height / b.naturalHeight), gap = 8;
+  const c = document.createElement("canvas"); c.width = wa + gap + wb; c.height = height;
+  const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height);
+  x.drawImage(a, 0, 0, wa, height); x.drawImage(b, wa + gap, 0, wb, height);
+  function stats(img) {
+    const H = 360, W = Math.round(img.naturalWidth * H / img.naturalHeight);
+    const k = document.createElement("canvas"); k.width = W; k.height = H;
+    const g = k.getContext("2d", { willReadFrequently: true }); g.drawImage(img, 0, 0, W, H);
+    const d = g.getImageData(0, 0, W, H).data, n = W * H, L = new Float32Array(n);
+    let sl = 0, sl2 = 0, ss = 0, dark = 0, light = 0, hx = 0, hy = 0, hn = 0; const samples = [];
+    for (let i = 0; i < n; i++) {
+      const r = d[i * 4] / 255, gg = d[i * 4 + 1] / 255, bb = d[i * 4 + 2] / 255;
+      const l = 0.2126 * r + 0.7152 * gg + 0.0722 * bb; L[i] = l; sl += l; sl2 += l * l;
+      const mx = Math.max(r, gg, bb), mn = Math.min(r, gg, bb), s = mx ? (mx - mn) / mx : 0; ss += s;
+      if (l < 0.25) dark++; else if (l > 0.75) light++;
+      if (s > 0.15 && mx > 0.1) {
+        let h = mx === mn ? 0 : mx === r ? ((gg - bb) / (mx - mn)) % 6 : mx === gg ? (bb - r) / (mx - mn) + 2 : (r - gg) / (mx - mn) + 4;
+        h *= Math.PI / 3; hx += Math.cos(h) * s; hy += Math.sin(h) * s; hn++;
+      }
+      if (i % 97 === 0) samples.push([d[i * 4], d[i * 4 + 1], d[i * 4 + 2]]);
+    }
+    let e = 0;
+    for (let y = 1; y < H - 1; y++) for (let xx = 1; xx < W - 1; xx++) {
+      const i = y * W + xx;
+      const gx = L[i + 1 - W] + 2 * L[i + 1] + L[i + 1 + W] - L[i - 1 - W] - 2 * L[i - 1] - L[i - 1 + W];
+      const gy = L[i - 1 + W] + 2 * L[i + W] + L[i + 1 + W] - L[i - 1 - W] - 2 * L[i - W] - L[i + 1 - W];
+      e += Math.hypot(gx, gy);
+    }
+    // k-means, 6 colours, seeded across luminance
+    samples.sort((p, q) => (p[0] + p[1] + p[2]) - (q[0] + q[1] + q[2]));
+    let cs = [0, 1, 2, 3, 4, 5].map((j) => samples[Math.floor((j + 0.5) / 6 * samples.length)].slice());
+    for (let it = 0; it < 12; it++) {
+      const acc = cs.map(() => [0, 0, 0, 0]);
+      for (const p of samples) { let bi = 0, bd = Infinity; cs.forEach((cc, j) => { const dd = (p[0] - cc[0]) ** 2 + (p[1] - cc[1]) ** 2 + (p[2] - cc[2]) ** 2; if (dd < bd) { bd = dd; bi = j; } }); const A = acc[bi]; A[0] += p[0]; A[1] += p[1]; A[2] += p[2]; A[3]++; }
+      cs = cs.map((cc, j) => acc[j][3] ? acc[j].slice(0, 3).map((v) => v / acc[j][3]) : cc);
+    }
+    const hex = (cc) => "#" + cc.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
+    const mean = sl / n, r3 = (v) => +v.toFixed(3);
+    return { brightness: r3(mean), contrast: r3(Math.sqrt(Math.max(0, sl2 / n - mean * mean))), saturation: r3(ss / n),
+      dark: Math.round(dark / n * 100), mid: Math.round((n - dark - light) / n * 100), light: Math.round(light / n * 100),
+      hue: hn > n * 0.01 ? Math.round(((Math.atan2(hy, hx) * 180 / Math.PI) + 360) % 360) : null,
+      edges: r3(e / ((W - 2) * (H - 2))), palette: cs.map(hex) };
+  }
+  return { png: c.toDataURL("image/png"), a: stats(a), b: stats(b) };
+}`;
 // Runs inside the headless page: compiles the plate shader and exposes draw(t).
-const SETUP = `({ w, h, src, rect }) => {
+const SETUP = `async ({ w, h, src, rect, inputs = [] }) => {
   const c = document.getElementById("c");
   c.width = w; c.height = h;
   const gl = c.getContext("webgl2", { preserveDrawingBuffer: true, premultipliedAlpha: false, alpha: true, antialias: false });
   if (!gl) throw Error("WebGL2 is not available.");
   const vs = "#version 300 es\\nin vec2 p;void main(){gl_Position=vec4(p,0,1);}";
-  const fs = "#version 300 es\\nprecision highp float;precision highp int;\\nuniform vec2 u_res;uniform float u_t;uniform vec4 u_rect;out vec4 o;\\n" + src +
+  const decl = inputs.map((i) => "uniform sampler2D " + i.name + ";uniform vec2 " + i.name + "_size;").join("\\n");
+  const fs = "#version 300 es\\nprecision highp float;precision highp int;\\nuniform vec2 u_res;uniform float u_t;uniform vec4 u_rect;out vec4 o;\\n" + decl +
+    "\\nvec2 rectST(vec2 uv){return (uv-u_rect.xy)/(u_rect.zw-u_rect.xy);}\\n" + src +
     "\\nvoid main(){vec2 uv=mix(u_rect.xy,u_rect.zw,gl_FragCoord.xy/u_res);o=plate(uv,u_t,(u_rect.w-u_rect.y)/u_res.y);}";
   const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw Error("compile: " + gl.getShaderInfoLog(x)); return x; };
   const pr = gl.createProgram();
@@ -477,6 +571,21 @@ const SETUP = `({ w, h, src, rect }) => {
   const l = gl.getAttribLocation(pr, "p"); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 2, gl.FLOAT, false, 0, 0);
   gl.uniform2f(gl.getUniformLocation(pr, "u_res"), w, h); gl.uniform4f(gl.getUniformLocation(pr, "u_rect"), rect[0], rect[1], rect[2], rect[3]);
   const ut = gl.getUniformLocation(pr, "u_t");
+  // Image inputs: straight alpha (no premultiply), y flipped so st has y up like uv, mipmapped for minification.
+  for (let i = 0; i < inputs.length; i++) {
+    const bmp = await createImageBitmap(await (await fetch(inputs[i].url)).blob(), { premultiplyAlpha: "none", colorSpaceConversion: "none", imageOrientation: "flipY" });
+    const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + i);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.uniform1i(gl.getUniformLocation(pr, inputs[i].name), i);
+    gl.uniform2f(gl.getUniformLocation(pr, inputs[i].name + "_size"), bmp.width, bmp.height);
+  }
   // Draw in strips so one heavy frame never trips the GPU watchdog.
   window.draw = (t) => {
     gl.uniform1f(ut, t); gl.enable(gl.SCISSOR_TEST);

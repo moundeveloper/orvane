@@ -28,6 +28,18 @@ const layerPatch = z
     depth: z.number().min(0).max(3).optional(),
     visible: z.boolean().optional(),
     filter: z.string().max(200).optional(),
+    // the whole motion object; the inspector edits warp, the other kinds pass through unchanged
+    motion: z.object({
+      drift: z.object({ x: z.number().optional(), y: z.number().optional(), period: z.number().positive() }).optional(),
+      sway: z.object({ deg: z.number(), period: z.number().positive(), origin: z.string().max(60).optional() }).optional(),
+      pulse: z.object({ min: z.number().min(0).max(1), max: z.number().min(0).max(1), period: z.number().positive() }).optional(),
+      scale: z.object({ amount: z.number(), period: z.number().positive() }).optional(),
+      warp: z.object({
+        amp: z.number().min(-400).max(400).optional(), period: z.number().positive().optional(), waves: z.number().min(0).max(12).optional(),
+        angle: z.number().optional(), pin: z.enum(["top", "bottom", "left", "right", "none"]).optional(), shade: z.number().min(0).max(1).optional(),
+        grid: z.number().int().min(4).max(96).optional(),
+      }).optional(),
+    }).strict().optional(),
     before: z.string().max(60).optional(),
   })
   .strict();

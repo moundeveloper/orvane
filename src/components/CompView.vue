@@ -17,7 +17,9 @@ type Motion = {
   sway?: { deg: number; period: number; origin?: string };
   pulse?: { min: number; max: number; period: number };
   scale?: { amount: number; period: number };
+  warp?: Warp;
 };
+type Warp = { amp?: number; period?: number; waves?: number; angle?: number; pin?: "top" | "bottom" | "left" | "right" | "none"; shade?: number; grid?: number };
 type Layer = {
   id: string; name?: string; kind: "image" | "video" | "text" | "canvas" | "color";
   src?: string; text?: string; x?: number; y?: number; w?: number; h?: number;
@@ -165,7 +167,8 @@ function patch(id: string, fields: Partial<Layer>) {
   const l = comp.value?.layers.find((x) => x.id === id);
   if (!l || !comp.value) return;
   Object.assign(l, fields);
-  ctl.value?.update(comp.value);
+  // turning warp on or off swaps the layer's element, which needs a remount
+  if (ctl.value && !ctl.value.update(comp.value)) void mount(ctl.value.time, ctl.value.playing);
   pending[id] = { ...pending[id], ...fields };
   schedule();
 }
@@ -232,8 +235,19 @@ const motionLines = (m?: Motion) => {
   if (m.drift) out.push({ name: "Drift", detail: `${Math.hypot(m.drift.x ?? 0, m.drift.y ?? 0)} px · ${m.drift.period} s`, period: m.drift.period });
   if (m.sway) out.push({ name: "Sway", detail: `${m.sway.deg}° · ${m.sway.period} s`, period: m.sway.period });
   if (m.scale) out.push({ name: "Breathing", detail: `${m.scale.amount} · ${m.scale.period} s`, period: m.scale.period });
+  if (m.warp) out.push({ name: "Warp", detail: `${m.warp.amp ?? 20} px · ${m.warp.period ?? 8} s`, period: m.warp.period ?? 8 });
   return out;
 };
+// Warp: the image bends on a live GPU mesh like cloth (comp-player.js). Defaults match the player.
+const WARP_DEFAULT: Required<Omit<Warp, "grid">> = { amp: 20, period: 8, waves: 1.5, angle: 0, pin: "top", shade: 0.25 };
+const pinOptions = ["top", "bottom", "left", "right", "none"].map((p) => ({ value: p, label: p === "none" ? "Nothing pinned" : `Pinned ${p}` }));
+const warpOf = (l: Layer) => ({ ...WARP_DEFAULT, ...l.motion?.warp });
+function setWarp(l: Layer, fields: Partial<Warp> | null) {
+  const motion = { ...l.motion };
+  if (fields) motion.warp = { ...warpOf(l), ...fields };
+  else delete motion.warp;
+  patch(l.id, { motion });
+}
 /** SVG path of a sine with this period across the comp's duration, w×h box. */
 function wave(period: number, w: number, h: number, cycles?: number) {
   const d = comp.value?.duration || 12, n = 160;
@@ -575,7 +589,27 @@ const targetOptions = computed(() => targets.value.map((t) => ({ value: t.compon
             <div class="cp-mh">{{ m.name }} <span>{{ m.detail }}</span></div>
             <svg viewBox="0 0 220 26" preserveAspectRatio="none"><path :d="wave(m.period, 220, 26, 2.5)" /></svg>
           </div>
-          <p v-if="!motionLines(layer.motion).length" class="cp-isub">None. An AI can add drift, sway, pulse or breathing with comp_write.</p>
+          <p v-if="!motionLines(layer.motion).length" class="cp-isub">None. An AI can add drift, sway, pulse, breathing or warp with comp_write.</p>
+          <template v-if="layer.kind === 'image'">
+            <template v-if="layer.motion?.warp">
+              <div class="cp-sec">Warp</div>
+              <div class="cp-field"><label>Reach</label><div class="cp-num"><CustomNumber :model-value="warpOf(layer).amp" :min="-400" :max="400" aria-label="Warp reach in pixels" @update:model-value="setWarp(layer!, { amp: $event })" /><b>px</b></div></div>
+              <div class="cp-field"><label>Period</label><div class="cp-num"><CustomNumber :model-value="warpOf(layer).period" :min="0.5" :max="600" :step="0.5" aria-label="Warp period in seconds" @update:model-value="setWarp(layer!, { period: $event })" /><b>s</b></div></div>
+              <div class="cp-field"><label>Waves</label><div class="cp-num"><CustomNumber :model-value="warpOf(layer).waves" :min="0" :max="12" :step="0.1" aria-label="Wavelengths across the layer" @update:model-value="setWarp(layer!, { waves: $event })" /></div></div>
+              <div class="cp-field"><label>Direction</label><div class="cp-num"><CustomNumber :model-value="warpOf(layer).angle" :min="-360" :max="360" :step="5" aria-label="Wave direction in degrees" @update:model-value="setWarp(layer!, { angle: $event })" /><b>°</b></div></div>
+              <div class="cp-field"><label>Pin</label><CustomSelect :model-value="warpOf(layer).pin" :options="pinOptions" aria-label="Pinned edge" @update:model-value="setWarp(layer!, { pin: $event as Warp['pin'] })" /></div>
+              <div class="cp-field">
+                <label>Shading</label>
+                <div class="cp-slider" role="slider" tabindex="0" aria-label="Fold shading" aria-valuemin="0" aria-valuemax="1" :aria-valuenow="warpOf(layer).shade"
+                  @pointerdown="slide($event, 0, 1, (v) => setWarp(layer!, { shade: v }))"
+                  @keydown="slideKey($event, warpOf(layer).shade, 0, 1, 0.01, (v) => setWarp(layer!, { shade: v }))">
+                  <div class="fill" :style="{ width: warpOf(layer).shade * 100 + '%' }"></div><span class="val">{{ warpOf(layer).shade.toFixed(2) }}</span>
+                </div>
+              </div>
+              <button class="cp-btn cp-wide" type="button" @click="setWarp(layer!, null)">Remove warp</button>
+            </template>
+            <button v-else class="cp-btn cp-wide" type="button" @click="setWarp(layer!, {})">Add warp</button>
+          </template>
         </template>
       </aside>
     </div>
