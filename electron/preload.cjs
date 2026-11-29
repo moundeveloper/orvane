@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld("orvaneDesktop", {
   /** The window has no system title bar; Orvane draws its own controls. */
   frameless: true,
   closeWindow: () => ipcRenderer.invoke("orvane:window-close"),
+  /** Opens Aurora Editor in its own window, starting its servers if needed. */
+  openAurora: () => ipcRenderer.invoke("orvane:aurora-open"),
   restartDesktop: (action) => ipcRenderer.invoke("orvane:desktop-restart", action),
   isWindowMaximized: () => ipcRenderer.invoke("orvane:window-maximized"),
   toggleWindowMaximized: () => ipcRenderer.invoke("orvane:window-toggle-maximize"),

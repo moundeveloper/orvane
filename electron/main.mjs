@@ -36,6 +36,7 @@ import { setupProcessing } from "./processing.mjs";
 import { startNetSuiteBroker } from "./netsuite-broker.mjs";
 import { createNetSuiteSessionTracker } from "./netsuite-session-tracker.mjs";
 import { setupTouchpad } from "./touchpad.mjs";
+import { setupAurora } from "./aurora.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const port = Number(process.env.ORVANE_PORT || 5173);
@@ -287,6 +288,13 @@ function secure() {
   );
 
   const processing = setupProcessing({ partition: sites, isOrvane });
+  // Aurora Editor opens in its own window (Ctrl+K → Open Aurora Editor).
+  const aurora = setupAurora({
+    root,
+    isOrvane,
+    parentDisplay: () => mainWindow && !mainWindow.isDestroyed() ? screen.getDisplayMatching(mainWindow.getBounds()) : chosenDisplay(),
+  });
+  app.on("will-quit", () => aurora.stop());
   const sessions = createNetSuiteSessionTracker();
   const netSuiteService = setupNetSuite(isOrvane, sites, processing, { sessionEpoch: sessions.current });
 

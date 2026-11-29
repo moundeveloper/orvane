@@ -98,6 +98,7 @@ const desktopWindow = (
     orvaneDesktop?: {
       frameless?: boolean;
       closeWindow?: () => void;
+      openAurora?: () => Promise<{ ok: boolean; error?: string }>;
       restartDesktop?: (action: "schedule" | "status" | "cancel") => Promise<unknown>;
       isWindowMaximized?: () => Promise<boolean>;
       toggleWindowMaximized?: () => Promise<void>;
@@ -179,6 +180,13 @@ function restartSeen(result: unknown) {
     clearInterval(restartPoll);
     restartPoll = undefined;
   }
+}
+// Aurora Editor runs in its own window (never on the canvas); the first open
+// starts its servers, which can take a few seconds.
+async function openAurora() {
+  status.value = "Opening Aurora Editor…";
+  const result = await desktopWindow?.openAurora?.().catch((error: unknown) => ({ ok: false, error: String(error) }));
+  status.value = result?.ok ? "" : result?.error || "Aurora Editor could not be opened.";
 }
 async function restartOrvane() {
   if (!desktopWindow?.restartDesktop) return;
@@ -275,7 +283,7 @@ const statusText = computed(() => loadError.value || status.value);
 const statusIsProblem = computed(
   () =>
     loadError.value ||
-    !/ (moved to trash|archived)\. Restore it|^(App|Canvas arrangement) restored\.$|^Backup includes \d+ images?\.$/.test(status.value),
+    !/ (moved to trash|archived)\. Restore it|^(App|Canvas arrangement) restored\.$|^Backup includes \d+ images?\.$|^Opening Aurora Editor…$/.test(status.value),
 );
 // Same conditions as the status action buttons in the template.
 const statusHasActions = computed(
@@ -2165,6 +2173,9 @@ const stopCanvasCommands = registerCommands("canvas", () => {
     ] : []),
     ...(canRestart
       ? [{ id: "desktop-restart", title: restartWaiting.value ? "Cancel the Orvane restart" : "Restart Orvane", icon: "refresh", detail: "Window", keywords: "restart reload relaunch reboot desktop app", run: restartOrvane }]
+      : []),
+    ...(desktopWindow?.openAurora
+      ? [{ id: "aurora-open", title: "Open Aurora Editor", icon: "video", detail: "Window", keywords: "motion graphics animation video editor timeline", run: openAurora }]
       : []),
     ...(writable
       ? [
