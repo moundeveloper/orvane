@@ -25,6 +25,17 @@ export const agentRunIndicators = shallowReactive(
   new Map<string, AgentRunSummary>(),
 );
 
+// Streamed text changes the run but rarely changes its dock or sidebar summary.
+export function recordIndicator(summary: AgentRunSummary) {
+  const previous = agentRunIndicators.get(summary.id);
+  if (previous && JSON.stringify(previous) === JSON.stringify(summary)) return;
+  agentRunIndicators.set(summary.id, summary);
+  if (agentRunIndicators.size > 20) {
+    const oldest = agentRunIndicators.keys().next().value;
+    if (oldest) agentRunIndicators.delete(oldest);
+  }
+}
+
 /* ---------- Continue with another model ---------- */
 
 /** The session a new one continues from. */

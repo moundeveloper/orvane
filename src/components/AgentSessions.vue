@@ -12,6 +12,7 @@ import {
   agentLineage,
   agentOpenRequests,
   agentRunIndicators,
+  recordIndicator,
   continueDrafts,
   pendingReveals,
   PIN_AGENT_DRAFT,
@@ -422,9 +423,10 @@ function stateOf(summary?: AgentRunSummary): SessionState {
   if (summary.status === "stopped") return "stopped";
   return "";
 }
+const activeRunState = computed(() => run.value ? stateOf(summarizeAgentRun(run.value)) : undefined);
 function sessionState(s: AgentSession): SessionState {
-  if (s.key === active.value && run.value)
-    return stateOf(summarizeAgentRun(run.value));
+  if (s.key === active.value && activeRunState.value !== undefined)
+    return activeRunState.value;
   let found: AgentRunSummary | undefined;
   for (const summary of agentRunIndicators.values())
     if (
@@ -491,26 +493,29 @@ function nest(items: AgentSession[]) {
   items.forEach(add);
   return out;
 }
-const childKeys = computed(() => {
-  const out = new Set<string>();
-  for (const group of groups.value) {
-    const keys = new Set(group.items.map((s) => s.key));
-    for (const s of group.items) {
-      const parent = agentLineage.get(s.key)?.key;
-      if (parent && parent !== s.key && keys.has(parent)) out.add(s.key);
-    }
-  }
-  return out;
+const sidebarTime = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const sidebarDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const sidebarGroups = computed(() => {
+  const midnight = new Date().setHours(0, 0, 0, 0);
+  return groups.value.map(group => {
+    const keys = new Set(group.items.map(s => s.key));
+    const items = group.items.map(session => {
+      const parent = agentLineage.get(session.key);
+      const date = new Date(session.updatedAt);
+      const account = (session.provider ?? "claude") === "claude" && manyAccounts.value;
+      return {
+        session,
+        state: sessionState(session),
+        parent: parent && keys.has(parent.key) ? parent : undefined,
+        iso: date.toISOString(),
+        stamp: (session.updatedAt >= midnight ? sidebarTime : sidebarDate).format(date),
+        account: account ? accountLabel(session.profileId) : "",
+        color: account ? accountColor(session.profileId) : "",
+      };
+    });
+    return { ...group, items };
+  });
 });
-const rowTime = (value: number) => {
-  const d = new Date(value),
-    midnight = new Date();
-  midnight.setHours(0, 0, 0, 0);
-  if (Number.isNaN(d.valueOf())) return "";
-  return d >= midnight
-    ? d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-};
 const working = computed(() => agentBusy(run.value));
 // Once a finished run's turn is in the transcript, its calls fold into a time
 // strip at the top of that reply (not a block under it). -2: the reply already
@@ -1107,13 +1112,6 @@ async function list() {
 const recentRuns = computed(() =>
   [...agentRunIndicators.values()].reverse().slice(0, 5),
 );
-function recordIndicator(summary: AgentRunSummary) {
-  agentRunIndicators.set(summary.id, summary);
-  if (agentRunIndicators.size > 20) {
-    const oldest = agentRunIndicators.keys().next().value;
-    if (oldest) agentRunIndicators.delete(oldest);
-  }
-}
 /** The listed session a run belongs to: the same Claude session UUID can
  * exist in two accounts' folders, so the account must match too. */
 function sameSession(item: AgentSession, value: Pick<AgentRun, "provider" | "sessionId" | "profileId">) {
@@ -2007,7 +2005,7 @@ async function loadCheckpoints() {
   }
 }
 watch(
-  () => [selected.value?.key ?? "", run.value && !agentBusy(run.value) ? run.value.id : ""] as const,
+  [() => selected.value?.key, () => run.value && !agentBusy(run.value) ? run.value.id : ""],
   () => void loadCheckpoints(),
   { immediate: true },
 );
@@ -2860,7 +2858,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <div class="cs-session-list">
-          <template v-for="group in groups" :key="group.label">
+          <template v-for="group in sidebarGroups" :key="group.label">
             <p class="cs-group">
               {{ group.label }} <b>{{ group.items.length + group.runs.length }}</b>
             </p>
@@ -2888,35 +2886,36 @@ onBeforeUnmount(() => {
               </span>
             </button>
             <button
-              v-for="s in group.items"
-              :key="s.key"
+              v-for="row in group.items"
+              v-memo="[row, shownKey === row.session.key, sending || (!!newProvider && busy)]"
+              :key="row.session.key"
               type="button"
               class="cs-session"
-              :class="{ selected: shownKey === s.key, 'cs-child': childKeys.has(s.key) }"
-              :title="childKeys.has(s.key) ? `Continued from ${agentLineage.get(s.key)?.title}` : undefined"
-              :aria-current="shownKey === s.key ? 'true' : undefined"
+              :class="{ selected: shownKey === row.session.key, 'cs-child': !!row.parent }"
+              :title="row.parent ? `Continued from ${row.parent.title}` : undefined"
+              :aria-current="shownKey === row.session.key ? 'true' : undefined"
               :disabled="sending || (!!newProvider && busy)"
-              @click="openFromList(s.key, $event)"
-              @contextmenu.prevent.stop="showTilePopover($event, s.key)"
+              @click="openFromList(row.session.key, $event)"
+              @contextmenu.prevent.stop="showTilePopover($event, row.session.key)"
             >
-              <strong :title="s.title">{{ s.title }}</strong
-              ><time :datetime="new Date(s.updatedAt).toISOString()">{{
-                rowTime(s.updatedAt)
+              <strong :title="row.session.title">{{ row.session.title }}</strong
+              ><time :datetime="row.iso">{{
+                row.stamp
               }}</time>
               <span class="cs-row-meta">
-                <span class="cs-prov" :class="s.provider ?? 'claude'">{{
-                  agentNames[s.provider ?? "claude"]
+                <span class="cs-prov" :class="row.session.provider ?? 'claude'">{{
+                  agentNames[row.session.provider ?? "claude"]
                 }}</span>
-                <span v-if="(s.provider ?? 'claude') === 'claude' && manyAccounts" class="cs-acct"
-                  ><i :style="{ background: accountColor(s.profileId) }" />{{ accountLabel(s.profileId) }}</span>
-                <span class="cs-path" :title="s.project">{{
-                  projectName(s.project)
+                <span v-if="row.account" class="cs-acct"
+                  ><i :style="{ background: row.color }" />{{ row.account }}</span>
+                <span class="cs-path" :title="row.session.project">{{
+                  projectName(row.session.project)
                 }}</span>
                 <span
-                  v-if="sessionState(s)"
+                  v-if="row.state"
                   class="cs-state"
-                  :class="sessionState(s)"
-                  >{{ stateLabels[sessionState(s) as "running"] }}</span
+                  :class="row.state"
+                  >{{ stateLabels[row.state] }}</span
                 >
               </span>
             </button>

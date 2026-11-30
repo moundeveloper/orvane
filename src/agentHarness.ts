@@ -3,7 +3,7 @@
 // (waiting, running, done), desktop alerts and keeping Windows awake.
 import { computed, reactive, watch } from "vue";
 import { agentRequest } from "./exposition";
-import { agentRunIndicators } from "./agentNavigation";
+import { recordIndicator } from "./agentNavigation";
 import { agentNames, type AgentEditMode, type AgentProvider, type AgentRunSummary } from "./agentSessions";
 import { appTextAt, appTextIn } from "./appText";
 
@@ -297,12 +297,7 @@ export function startActivity() {
         markSeen(...runs.filter((run) => !busy(run) && !harness.seen.has(run.id) && (run.endedAt ?? 0) < Date.now() - 60_000).map((run) => run.id));
       compare(runs);
       harness.runs = runs;
-      for (const run of [...runs].reverse()) agentRunIndicators.set(run.id, run);
-      while (agentRunIndicators.size > 20) {
-        const oldest = agentRunIndicators.keys().next().value;
-        if (!oldest) break;
-        agentRunIndicators.delete(oldest);
-      }
+      for (const run of [...runs].reverse()) recordIndicator(run);
     } catch {}
     timer = setTimeout(tick, harness.runs.some(busy) ? 2000 : 4000);
   };
