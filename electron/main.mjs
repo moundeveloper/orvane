@@ -1389,11 +1389,28 @@ async function pauseGuest(guest) {
     return; // Another debugger owns the page; leave it running.
   }
   pausedGuests.add(guest.id);
+  // Cross-site iframes (ads, embeds) and workers run in their own threads or
+  // processes, which pausing the page leaves running. The same debugger
+  // session attaches to each of them as it appears and pauses it too;
+  // detaching (resumeGuest) resumes every one.
+  const pauseChild = async (sessionId) => {
+    try {
+      await debug.sendCommand("Debugger.enable", {}, sessionId);
+      if (pausedGuests.has(guest.id)) await debug.sendCommand("Debugger.pause", {}, sessionId);
+    } catch {
+      // Gone already, or a target without JavaScript.
+    }
+  };
+  const onMessage = (_event, method, params) => {
+    if (method === "Target.attachedToTarget" && params?.sessionId) void pauseChild(params.sessionId);
+  };
+  debug.on("message", onMessage);
   // Both listeners go once the pause ends either way; otherwise every
   // pause/resume cycle would leave one more on the page.
   const forget = () => {
     pausedGuests.delete(guest.id);
     debug.removeListener("detach", forget);
+    debug.removeListener("message", onMessage);
     if (!guest.isDestroyed()) guest.removeListener("destroyed", forget);
   };
   debug.once("detach", forget);
@@ -1402,6 +1419,11 @@ async function pauseGuest(guest) {
     await debug.sendCommand("Debugger.enable", {});
     if (!pausedGuests.has(guest.id)) return;
     await debug.sendCommand("Debugger.pause", {});
+    // CSS and Web Animations run on the compositor without JavaScript: hold
+    // them too (the Animation domain restores their rate when it detaches).
+    await debug.sendCommand("Animation.enable", {}).catch(() => undefined);
+    await debug.sendCommand("Animation.setPlaybackRate", { playbackRate: 0 }).catch(() => undefined);
+    await debug.sendCommand("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => undefined);
   } catch {
     resumeGuest(guest);
   }

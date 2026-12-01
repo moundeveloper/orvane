@@ -407,6 +407,28 @@ function wire(t: Terminal) {
   scroller.addEventListener("scroll", positionInputLine, { passive: true });
   const focusOwner = () => ctl.focus(props.pane.id);
   t.textarea?.addEventListener("focus", focusOwner);
+  // The bar cursor blinks from a timer instead of xterm's CSS animation
+  // (styles below): the animation restyled the terminal every frame while it
+  // was focused; this changes it twice a second. Same 1 s rhythm, shown first,
+  // and shown again after each move, as the animation restarted then.
+  let blinkTimer: ReturnType<typeof setInterval> | undefined;
+  const cursorOff = (off: boolean) => t.element?.classList.toggle("cursor-blink-off", off);
+  const stopBlink = () => {
+    clearInterval(blinkTimer);
+    blinkTimer = undefined;
+    cursorOff(false);
+  };
+  const restartBlink = () => {
+    stopBlink();
+    if (document.hidden || !t.textarea || document.activeElement !== t.textarea) return;
+    let off = false;
+    blinkTimer = setInterval(() => cursorOff((off = !off)), 500);
+  };
+  const blinkOnVisibility = () => (document.hidden ? stopBlink() : restartBlink());
+  t.textarea?.addEventListener("focus", restartBlink);
+  t.textarea?.addEventListener("blur", stopBlink);
+  document.addEventListener("visibilitychange", blinkOnVisibility);
+  if (document.activeElement === t.textarea) restartBlink();
   t.attachCustomKeyEventHandler(keys);
   subscriptions = [
     t.registerLinkProvider({ provideLinks }),
@@ -427,7 +449,14 @@ function wire(t: Terminal) {
     t.buffer.onBufferChange(syncScrollback),
     t.onTitleChange((title) => ctl.title(props.pane.id, title)),
     t.onBell(() => ctl.bell(props.pane.id)),
+    t.onCursorMove(() => {
+      if (blinkTimer) restartBlink();
+    }),
     { dispose: () => {
+      stopBlink();
+      t.textarea?.removeEventListener("focus", restartBlink);
+      t.textarea?.removeEventListener("blur", stopBlink);
+      document.removeEventListener("visibilitychange", blinkOnVisibility);
       t.textarea?.removeEventListener("focus", focusOwner);
       scroller.removeEventListener("scroll", positionInputLine);
       scroller.style.removeProperty(inputOffsetProperty);
@@ -666,6 +695,14 @@ onBeforeUnmount(() => {
   position: relative;
   z-index: 2;
   translate: var(--terminal-input-offset, 0px) 0;
+}
+/* The bar cursor blinks from a timer in wire() rather than this per-frame
+   animation; block and underline cursors (set by an app) keep xterm's own. */
+.terminal-host :deep(.xterm-cursor.xterm-cursor-blink.xterm-cursor-bar) {
+  animation: none !important;
+}
+.terminal-host :deep(.cursor-blink-off .xterm-cursor.xterm-cursor-blink.xterm-cursor-bar) {
+  box-shadow: none !important;
 }
 /* Composite the character grid together to avoid row seams when zoomed out. */
 .terminal-host :deep(.xterm-screen) {

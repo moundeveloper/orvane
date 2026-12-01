@@ -49,3 +49,35 @@ test("output printed while a terminal is panned away appears when it comes back"
   await expect(rows).toContainText("BACKMARK", { timeout: 10_000 });
   await expect(rows).toContainText("away 49");
 });
+
+// The focused bar cursor blinks from a 500 ms timer: no per-frame animation
+// restyles the terminal, the bar still shows and hides, and stops when blurred.
+test("the focused terminal cursor blinks without a running animation", async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.addInitScript(() => localStorage.setItem("orvane.examples.v1", "installed"));
+  await page.goto("/", { waitUntil: "domcontentloaded", timeout: 90_000 });
+  await page.locator('main[data-editable="true"]').waitFor({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Workspace options" }).click();
+  await page.getByRole("button", { name: "Create Terminal", exact: true }).click();
+  const terminal = page.locator(".terminal-pane .xterm");
+  await expect(terminal).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator(".terminal-pane .xterm-rows")).not.toHaveText(/^\s*$/, { timeout: 20_000 });
+  await terminal.click();
+  const cursor = page.locator(".terminal-pane .xterm-cursor.xterm-cursor-blink.xterm-cursor-bar");
+  await expect(cursor).toHaveCount(1);
+  const states = await page.evaluate(async () => {
+    const seen = new Set<string>();
+    let animations = 0;
+    for (let i = 0; i < 20; i++) {
+      const el = document.querySelector(".terminal-pane .xterm-cursor-bar");
+      if (el) seen.add(getComputedStyle(el).boxShadow === "none" ? "hidden" : "shown");
+      animations = Math.max(animations, document.getAnimations().filter((a) => a.playState === "running" && String((a as CSSAnimation).animationName).startsWith("blink_bar")).length);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    return { seen: [...seen].sort(), animations };
+  });
+  expect(states).toEqual({ seen: ["hidden", "shown"], animations: 0 });
+  // Blurred: the bar is shown steadily and nothing toggles.
+  await page.locator("main.workspace").click({ position: { x: 5, y: 5 } });
+  await expect(page.locator(".terminal-pane .xterm.cursor-blink-off")).toHaveCount(0);
+});

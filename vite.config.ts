@@ -19,6 +19,7 @@ import { filesApi } from "./server/files-api.ts";
 import { netSuiteWorkspaceApi } from "./server/netsuite-workspace-api.ts";
 import { terminalApi } from "./server/terminal.ts";
 import { eventSocketApi } from "./server/event-socket.ts";
+import { perfLogApi } from "./server/perf-log-api.ts";
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -50,6 +51,7 @@ export default defineConfig({
     }),
     terminalApi(process.env.ORVANE_DATA_DIR || fileURLToPath(new URL("./.orvane", import.meta.url))),
     eventSocketApi(),
+    perfLogApi(process.env.ORVANE_DATA_DIR || fileURLToPath(new URL("./.orvane", import.meta.url))),
     filesApi(
       process.env.ORVANE_DATA_DIR ||
         fileURLToPath(new URL("./.orvane", import.meta.url)),

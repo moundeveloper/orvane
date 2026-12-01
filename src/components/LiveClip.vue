@@ -295,7 +295,12 @@ function bind(element: WebviewElement) {
     if (!message) return;
     if ("open" in message) return openLink(message.open);
     target.value = message.rect;
-    hasShown = true;
+    // The first report may arrive while the clip is off screen: it can pause
+    // now (the visibility check already ran, when it could not yet).
+    if (!hasShown) {
+      hasShown = true;
+      updateActivity();
+    }
     found.value = message.found;
     silent.value = false;
     failed.value = false;
