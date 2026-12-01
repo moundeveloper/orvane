@@ -5,6 +5,7 @@ import {
   onMounted,
   onBeforeUnmount,
   ref,
+  shallowRef,
   watch,
 } from "vue";
 import {
@@ -68,6 +69,8 @@ import AgentTiles from "./AgentTiles.vue";
 import ActivityBell from "./AgentActivity.vue";
 import KeepAwake from "./KeepAwake.vue";
 import SnapshotPicker from "./SnapshotPicker.vue";
+import ProjectCards from "./ProjectCards.vue";
+import FolderBrowser from "./FolderBrowser.vue";
 import RewindCard, { type RewindMode, type SessionCheckpoint } from "./RewindCard.vue";
 import type { MentionSession } from "./ContextPicker.vue";
 import {
@@ -119,13 +122,10 @@ import {
   type AgentSchedule,
 } from "../agentSessions";
 import {
-  api as fileRequest,
   DRAG_MIME,
   fileToken,
-  parentOf,
   rawUrl,
   type FileEntry,
-  type Roots,
 } from "./files/explorer";
 // `pane` runs this app as one split pane of another Agent Sessions app: only
 // the session view, no toolbar or session list. The host keeps the layout.
@@ -141,7 +141,7 @@ const emit = defineEmits<{
   /** A split pane asks the host to open a continued draft beside it. */
   continue: [draft: AgentDraft];
 }>();
-const sessions = ref<AgentSession[]>([]),
+const sessions = shallowRef<AgentSession[]>([]),
   active = ref(""),
   search = ref(""),
   /** The session list is hidden (its button sits beside the search). */
@@ -182,7 +182,7 @@ let timer: ReturnType<typeof setTimeout> | undefined,
   visibility: IntersectionObserver | undefined;
 const root = ref<HTMLElement>();
 const composer = ref<HTMLTextAreaElement>();
-const folderInput = ref<HTMLInputElement>();
+const projectCards = ref<InstanceType<typeof ProjectCards>>();
 const searchInput = ref<HTMLInputElement>();
 const newProvider = ref<AgentProvider>();
 /** The Claude account picked for a NEW chat ("" = the New chats account). */
@@ -202,8 +202,6 @@ const sending = ref(false);
 const runError = ref("");
 const live = ref(false);
 const browsing = ref(false);
-const browsePath = ref("");
-const folders = ref<FileEntry[]>([]);
 const sessionView = ref<HTMLElement>();
 const dock = ref<HTMLFormElement>();
 const paths = ref<string[]>([]);
@@ -269,7 +267,6 @@ let clock: ReturnType<typeof setInterval> | undefined;
 let dockSize: ResizeObserver | undefined;
 let stream: EventSource | undefined;
 let revision = 0;
-let browseRevision = 0;
 const tiles = ref<TilesState>({ root: leaf(HOST), focus: HOST, panes: {} });
 // Bumped when the host tells a pane to open something.
 const paneNonces = ref<Record<string, number>>({});
@@ -452,16 +449,15 @@ const pendingRuns = computed(() =>
       ),
   ),
 );
+const sidebarMidnight = ref(new Date().setHours(0, 0, 0, 0));
 const groups = computed(() => {
   const attention: AgentSession[] = [],
     today: AgentSession[] = [],
     earlier: AgentSession[] = [];
-  const midnight = new Date();
-  midnight.setHours(0, 0, 0, 0);
   for (const s of filtered.value) {
     const state = sessionState(s);
     if (state === "running" || state === "approval") attention.push(s);
-    else if (s.updatedAt >= midnight.valueOf()) today.push(s);
+    else if (s.updatedAt >= sidebarMidnight.value) today.push(s);
     else earlier.push(s);
   }
   return [
@@ -495,23 +491,39 @@ function nest(items: AgentSession[]) {
 }
 const sidebarTime = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const sidebarDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+type SidebarRow = {
+  session: AgentSession;
+  state: SessionState;
+  parent?: AgentSource;
+  today: boolean;
+  iso: string;
+  stamp: string;
+  account: string;
+  color: string;
+};
+const sidebarRows = new WeakMap<AgentSession, SidebarRow>();
 const sidebarGroups = computed(() => {
-  const midnight = new Date().setHours(0, 0, 0, 0);
   return groups.value.map(group => {
     const keys = new Set(group.items.map(s => s.key));
     const items = group.items.map(session => {
-      const parent = agentLineage.get(session.key);
+      const source = agentLineage.get(session.key);
+      const parent = source && keys.has(source.key) ? source : undefined;
+      const state = sessionState(session);
+      const today = session.updatedAt >= sidebarMidnight.value;
+      const showAccount = (session.provider ?? "claude") === "claude" && manyAccounts.value;
+      const account = showAccount ? accountLabel(session.profileId) : "";
+      const color = showAccount ? accountColor(session.profileId) : "";
+      const cached = sidebarRows.get(session);
+      if (cached && cached.state === state && cached.parent === parent && cached.today === today &&
+          cached.account === account && cached.color === color) return cached;
       const date = new Date(session.updatedAt);
-      const account = (session.provider ?? "claude") === "claude" && manyAccounts.value;
-      return {
-        session,
-        state: sessionState(session),
-        parent: parent && keys.has(parent.key) ? parent : undefined,
+      const row = {
+        session, state, parent, today, account, color,
         iso: date.toISOString(),
-        stamp: (session.updatedAt >= midnight ? sidebarTime : sidebarDate).format(date),
-        account: account ? accountLabel(session.profileId) : "",
-        color: account ? accountColor(session.profileId) : "",
+        stamp: (today ? sidebarTime : sidebarDate).format(date),
       };
+      sidebarRows.set(session, row);
+      return row;
     });
     return { ...group, items };
   });
@@ -1096,12 +1108,32 @@ const time = (value: number | string) => {
         minute: "2-digit",
       });
 };
+let sessionsRevision = "";
 async function list() {
   const data = await agentRequest<{
-    sessions: AgentSession[];
+    sessions?: AgentSession[];
+    unchanged?: true;
+    revision?: string;
     runs: AgentRunSummary[];
-  }>("sessions");
-  sessions.value = data.sessions;
+  }>("sessions", sessionsRevision ? { since: sessionsRevision } : {});
+  sidebarMidnight.value = new Date().setHours(0, 0, 0, 0);
+  // Unchanged catalogue: only the live run indicators can have moved.
+  if (data.unchanged) {
+    for (const summary of [...data.runs].reverse()) recordIndicator(summary);
+    return;
+  }
+  if (!data.sessions) return;
+  sessionsRevision = data.revision ?? "";
+  const previous = new Map(sessions.value.map(session => [session.key, session]));
+  const next = data.sessions.map(session => {
+    const old = previous.get(session.key);
+    return old && old.updatedAt === session.updatedAt && old.bytes === session.bytes &&
+      old.title === session.title && old.project === session.project &&
+      old.sessionId === session.sessionId && old.provider === session.provider &&
+      old.profileId === session.profileId ? old : session;
+  });
+  if (next.length !== sessions.value.length || next.some((session, i) => session !== sessions.value[i]))
+    sessions.value = next;
   for (const summary of [...data.runs].reverse()) recordIndicator(summary);
   if (active.value && !data.sessions.some((s) => s.key === active.value)) {
     active.value = "";
@@ -1138,7 +1170,6 @@ async function openRecent(id: string) {
 }
 function resetComposer() {
   revision++;
-  browseRevision++;
   closeStream();
   run.value = null;
   sessionContext.value = null;
@@ -1158,27 +1189,40 @@ function resetComposer() {
   checkpoints.value = [];
 }
 
-async function browse(path?: string) {
-  const request = ++browseRevision;
-  browsing.value = true;
+/** The new chat's folder browser (a popover above the dock). */
+function openBrowser() {
   runError.value = "";
-  try {
-    const roots = await fileRequest<Roots>("roots");
-    const directory = path || roots.home;
-    const entries = await fileRequest<{ entries: FileEntry[] }>("list", {
-      path: directory,
-    });
-    if (request !== browseRevision) return;
-    browsePath.value = directory;
-    folders.value = entries.entries.filter((entry) => entry.dir);
-  } catch (error) {
-    if (request === browseRevision) runError.value = (error as Error).message;
-  }
+  browsing.value = true;
 }
 
-function closeBrowser() {
-  browseRevision++;
+/** `refocus`: closed with Esc or a click elsewhere in the dock; the composer gets the keys back. */
+function closeBrowser(refocus = false) {
   browsing.value = false;
+  if (refocus && root.value?.contains(document.activeElement ?? null) !== false) void nextTick(() => composer.value?.focus());
+}
+
+function pickFolder(path: string) {
+  folder.value = path;
+  browsing.value = false;
+  void nextTick(() => composer.value?.focus());
+}
+
+/** The folder in use, or the pinned cards when there is none yet. */
+function focusNewChat() {
+  if (folder.value.trim()) composer.value?.focus();
+  else projectCards.value?.focus();
+}
+
+/** New chat dock keys: Alt+1-9 picks a pinned project, Alt+O opens the folder browser. */
+function dockKeys(event: KeyboardEvent) {
+  if (!newProvider.value || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (/^Digit[1-9]$/.test(event.code)) {
+    if (projectCards.value?.pickIndex(Number(event.code.slice(5)) - 1)) event.preventDefault();
+  } else if (event.code === "KeyO") {
+    event.preventDefault();
+    if (browsing.value) closeBrowser(true);
+    else openBrowser();
+  }
 }
 
 /** A new chat; `profile` starts a Claude chat on that account (blank, from
@@ -1191,7 +1235,7 @@ async function openNew(kind: AgentProvider, profile = "") {
   newProfileId.value = kind === "claude" ? profile : "";
   if (project) folder.value = project;
   await nextTick();
-  folderInput.value?.focus();
+  focusNewChat();
 }
 
 function currentDraft(kind: AgentProvider): AgentDraft {
@@ -1642,7 +1686,7 @@ async function send(messageOverride?: string) {
   )
     return;
   if (newProvider.value && !folder.value.trim()) {
-    folderInput.value?.focus();
+    openBrowser();
     return;
   }
   const ticket = revision;
@@ -2108,8 +2152,11 @@ async function read(older = false, includeRun = false, pollLatest = false) {
     return;
   }
   latestRead = !older && data.revision ? { generation: gen, key, revision: data.revision } : undefined;
-  if (!sessions.value.some((session) => session.key === key))
+  if (!sessions.value.some((session) => session.key === key)) {
     sessions.value = [data.session, ...sessions.value];
+    // The local list no longer matches the catalogue revision it came with.
+    sessionsRevision = "";
+  }
   const fresh = new Map(data.messages.map((m) => [m.id, m]));
   messages.value = older
     ? [...data.messages, ...messages.value.filter((m) => !fresh.has(m.id))]
@@ -3316,6 +3363,7 @@ onBeforeUnmount(() => {
           @dragover="dragOver"
           @dragleave="dragLeave"
           @drop="dropFiles"
+          @keydown="dockKeys"
         >
           <!-- Outside the dock, which scrolls and would clip it. -->
           <div v-if="slash" class="cs-picker-anchor">
@@ -3337,73 +3385,24 @@ onBeforeUnmount(() => {
               @pick-session="pickMentionSession"
             />
           </div>
+          <div v-if="browsing && newProvider" class="cs-picker-anchor">
+            <FolderBrowser :start="folder" @pick="pickFolder" @close="closeBrowser(true)" />
+          </div>
           <div v-if="snapshotOpen" class="cs-picker-anchor">
             <SnapshotPicker @pick="takeSnapshot" @close="closeSnapshot" />
           </div>
           <div class="cs-dock">
-            <div v-if="newProvider" class="cs-folder cs-card">
-              <label>
-                <span>Project folder</span>
-                <input
-                  ref="folderInput"
-                  v-model="folder"
-                  :disabled="busy"
-                  required
-                  placeholder="Absolute folder path"
-                />
-              </label>
-              <button
-                v-if="!browsing"
-                type="button"
-                class="cs-btn"
-                :disabled="busy"
-                @click="browse(folder || undefined)"
-              >
-                Browse
-              </button>
-              <button v-else type="button" class="cs-btn" @click="closeBrowser">
-                Close folders
-              </button>
-            </div>
-            <div
-              v-if="browsing"
-              class="cs-folder-picker cs-card"
-              aria-label="Browse project folders"
-            >
-              <div v-if="browsePath" class="cs-compose-actions">
-                <button
-                  type="button"
-                  class="cs-btn"
-                  :disabled="!parentOf(browsePath)"
-                  @click="browse(parentOf(browsePath) ?? undefined)"
-                >
-                  Up
-                </button>
-                <span class="cs-muted cs-grow">{{ browsePath }}</span>
-                <button
-                  type="button"
-                  class="cs-btn"
-                  @click="
-                    folder = browsePath;
-                    closeBrowser();
-                    composer?.focus();
-                  "
-                >
-                  Use this folder
-                </button>
-              </div>
-              <div class="cs-folders">
-                <button
-                  v-for="entry in folders"
-                  :key="entry.path"
-                  type="button"
-                  class="cs-btn cs-ghost"
-                  @click="browse(entry.path)"
-                >
-                  <Icon name="folder" :size="14" />{{ entry.name }}
-                </button>
-              </div>
-            </div>
+            <!-- Project folder (UI Maker "Project folder picker" r1, Start cards + Pinned popover) -->
+            <ProjectCards
+              v-if="newProvider"
+              ref="projectCards"
+              :folder="folder"
+              :sessions="sessions"
+              :disabled="busy"
+              :browsing="browsing"
+              @pick="pickFolder"
+              @browse="browsing ? closeBrowser() : openBrowser()"
+            />
             <RewindCard
               v-if="rewinding && selected"
               :key="rewinding.commit"
@@ -4759,7 +4758,6 @@ onBeforeUnmount(() => {
   background: #f7f9fae8;
   box-shadow: 0 8px 24px #263f5512;
 }
-.cs-folder,
 .cs-compose-actions {
   display: flex;
   align-items: center;
@@ -4771,52 +4769,6 @@ onBeforeUnmount(() => {
 .cs-composer .cs-compose-actions {
   flex-wrap: wrap;
   row-gap: 6px;
-}
-.cs-folder label {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--cs-muted);
-}
-.cs-folder label span {
-  flex: none;
-}
-.cs-folder input {
-  flex: 1;
-  width: 100%;
-  min-width: 0;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--cs-line2);
-  border-radius: 7px;
-  background: #fbfcfdcc;
-  color: inherit;
-  font: inherit;
-  font-size: 12px;
-  outline: 0;
-}
-.cs-folder input:focus {
-  border-color: #7b97a7;
-}
-.cs-folder-picker {
-  display: grid;
-  gap: 6px;
-}
-.cs-folder-picker .cs-grow {
-  overflow-wrap: anywhere;
-}
-.cs-folders {
-  display: grid;
-  align-content: start;
-  gap: 1px;
-  max-height: 120px;
-  overflow: auto;
-}
-.agent-sessions-app .cs-folders button {
-  justify-content: flex-start;
 }
 .cs-permission {
   display: grid;

@@ -105,6 +105,10 @@ type Entry = {
   resultSeen?: boolean;
 };
 
+type HistoryRecord = Partial<Pick<AgentRun,
+  "id" | "sessionId" | "provider" | "profileId" | "checkpoint" | "message" | "folder"
+>> & { decisions?: Entry["decisions"]; finishedAt?: string };
+
 const outputLimit = 60_000;
 const queueLimit = 20;
 const sessionIdPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
@@ -191,31 +195,62 @@ export class AgentRunner {
     return this.runs.get(id)?.view ?? null;
   }
 
+  // Keep only history metadata. A saved run also contains its entire reply
+  // and tool output, which the checkpoint and approval views never display.
+  private historyCache = new Map<string, {
+    stamp: string;
+    record: Promise<HistoryRecord | null>;
+  }>();
+
+  private async historyFiles() {
+    const directory = join(this.directory, "agent-runs");
+    const names = (await readdir(directory).catch(() => [] as string[]))
+      .filter(name => name.endsWith(".json")).slice(-2000);
+    const files: { path: string; mtime: number; stamp: string }[] = [];
+    // Leave room for other apps' filesystem requests between batches.
+    for (let i = 0; i < names.length; i += 16) {
+      const batch = await Promise.all(names.slice(i, i + 16).map(async name => {
+        const path = join(directory, name);
+        const info = await stat(path).catch(() => null);
+        return info && { path, mtime: info.mtimeMs, stamp: `${info.ino}/${info.size}/${info.ctimeMs}/${info.mtimeMs}` };
+      }));
+      for (const file of batch) if (file) files.push(file);
+    }
+    const newest = files.sort((a, b) => b.mtime - a.mtime).slice(0, 400);
+    const paths = new Set(newest.map(file => file.path));
+    for (const path of this.historyCache.keys())
+      if (!paths.has(path)) this.historyCache.delete(path);
+    return newest;
+  }
+
+  private async *history(limit: number) {
+    for (const { path, stamp } of (await this.historyFiles()).slice(0, limit)) {
+      let entry = this.historyCache.get(path);
+      if (entry?.stamp !== stamp) {
+        const record = readFile(path, "utf8").then(text => {
+          const { id, sessionId, provider, profileId, decisions, finishedAt,
+            checkpoint, message, folder } = JSON.parse(text) as HistoryRecord;
+          return { id, sessionId, provider, profileId, decisions, finishedAt,
+            checkpoint, message: String(message ?? "").slice(0, 400), folder };
+        }).catch(() => null);
+        entry = { stamp, record };
+        this.historyCache.set(path, entry);
+      }
+      const result = await entry.record;
+      if (result) yield result;
+      else if (this.historyCache.get(path) === entry) this.historyCache.delete(path);
+    }
+  }
+
   /** Approvals given in one session, read from the saved run logs. */
   async approvals(sessionId: string, profileId?: string, provider: AgentProvider = "claude") {
     // The same Claude session UUID may exist in two accounts' folders.
     const mine = (record: { provider?: string; profileId?: string }) =>
       (record.provider ?? "claude") === provider &&
       (provider !== "claude" || (record.profileId ?? DEFAULT_PROFILE) === (profileId ?? DEFAULT_PROFILE));
-    const directory = join(this.directory, "agent-runs");
-    const names = await readdir(directory).catch(() => [] as string[]);
-    const files = await Promise.all(
-      names
-        .filter((name) => name.endsWith(".json"))
-        .slice(-2000)
-        .map(async (name) => {
-          const path = join(directory, name);
-          return { path, mtime: (await stat(path).catch(() => null))?.mtimeMs ?? 0 };
-        }),
-    );
-    // The newest 300 logs are enough for a session's overview.
-    files.sort((a, b) => b.mtime - a.mtime);
     const found: { tool: string; allowed: boolean; at: string; runId: string }[] = [];
-    for (const { path } of files.slice(0, 300)) {
-      const record = await readFile(path, "utf8")
-        .then((text) => JSON.parse(text) as { id?: string; sessionId?: string; provider?: string; profileId?: string; decisions?: Entry["decisions"]; finishedAt?: string })
-        .catch(() => null);
-      if (!record || record.sessionId !== sessionId || !mine(record) || !Array.isArray(record.decisions)) continue;
+    for await (const record of this.history(300)) {
+      if (record.sessionId !== sessionId || !mine(record) || !Array.isArray(record.decisions)) continue;
       for (const decision of record.decisions)
         if (typeof decision?.tool === "string")
           found.push({
@@ -236,18 +271,6 @@ export class AgentRunner {
 
   /** Checkpoints saved before the turns of one session, oldest first. */
   async sessionCheckpoints(sessionId: string, profileId?: string, provider: AgentProvider = "claude") {
-    const directory = join(this.directory, "agent-runs");
-    const names = await readdir(directory).catch(() => [] as string[]);
-    const files = await Promise.all(
-      names
-        .filter((name) => name.endsWith(".json"))
-        .slice(-2000)
-        .map(async (name) => {
-          const path = join(directory, name);
-          return { path, mtime: (await stat(path).catch(() => null))?.mtimeMs ?? 0 };
-        }),
-    );
-    files.sort((a, b) => b.mtime - a.mtime);
     type Found = { runId: string; commit: string; at: string; message: string; folder: string };
     const found = new Map<string, Found>();
     const add = (view: Partial<AgentRun>) => {
@@ -262,12 +285,7 @@ export class AgentRunner {
         folder: String(view.folder ?? ""),
       });
     };
-    for (const { path } of files.slice(0, 400)) {
-      const record = await readFile(path, "utf8")
-        .then((text) => JSON.parse(text) as Partial<AgentRun>)
-        .catch(() => null);
-      if (record) add(record);
-    }
+    for await (const record of this.history(400)) add(record);
     for (const entry of this.runs.values()) add(entry.view);
     return [...found.values()].sort((a, b) => a.at.localeCompare(b.at));
   }

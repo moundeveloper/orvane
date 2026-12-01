@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { WebSocket } from "ws";
 import { UiMakerService } from "../server/uimaker.ts";
 import { test, expect } from "./fixtures";
+import { projectFolder } from "./helpers/projectFolder";
 
 function trustedStatus(url: string, ca: string) {
   return new Promise<number | undefined>((resolve, reject) => {
@@ -127,7 +128,7 @@ test("desktop settings start and revoke Host, which can approve a turn and pick 
 
     await expect(send).toBeVisible();
     await app.getByRole("button", { name: "Codex", exact: true }).click();
-    await expect(app.getByLabel("Project folder")).toHaveValue(project);
+    await expect(projectFolder(app)).toHaveAttribute("title", project);
     await chat.fill("Start a Codex session from the laptop");
     await chat.press("Enter");
     await expect(app.locator(".cs-thread")).toContainText("Codex started");

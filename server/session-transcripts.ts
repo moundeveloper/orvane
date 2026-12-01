@@ -108,9 +108,9 @@ export class SessionTranscripts {
       "CREATE TABLE IF NOT EXISTS claude_visuals (session_key TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, anchor_id TEXT, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(session_key,id))",
     );
   }
-  private async allowed(path: string) {
+  private async allowed(path: string, resolvedRoot?: string) {
     const [root, target] = await Promise.all([
-      realpath(this.root),
+      resolvedRoot ?? realpath(this.root),
       realpath(path),
     ]);
     const rel = relative(root, target);
@@ -174,6 +174,7 @@ export class SessionTranscripts {
       }
       throw error;
     }
+    let rootReal: Promise<string> | undefined;
     for (const folder of folders) {
       if (!folder.isDirectory() || folder.isSymbolicLink()) continue;
       const path = join(this.root, folder.name);
@@ -187,7 +188,9 @@ export class SessionTranscripts {
           ? `codex:${encoded}`
           : this.profileId === "default" ? encoded : `claude@${this.profileId}:${encoded}`;
         try {
-          await this.allowed(file);
+          // The root resolves once per scan; each file is still resolved.
+          rootReal ??= realpath(this.root);
+          await this.allowed(file, await rootReal);
           const info = await stat(file),
             existing = this.files.get(key),
             stamp = `${info.size}:${info.mtimeMs}`;
@@ -556,7 +559,11 @@ export class SessionTranscripts {
         }
       }
     cache.pending = (async () => {
-      let pending = Buffer.alloc(0),
+      // A record split across chunks is kept as a list of pieces and joined
+      // once at its newline; joining on every chunk copied long records
+      // over and over.
+      let pending: Buffer[] = [],
+        pendingLength = 0,
         dropping = false,
         position = cache.offset;
       // Read a snapshot, and only commit complete newline-terminated records.
@@ -564,37 +571,42 @@ export class SessionTranscripts {
         for await (const raw of createReadStream(path, {
           start: cache.offset,
           end: info.size - 1,
-          highWaterMark: 64 * 1024,
+          highWaterMark: 1024 * 1024,
         })) {
-          const chunk = Buffer.from(raw);
+          const chunk = raw as Buffer;
           let from = 0;
-          for (let i = 0; i < chunk.length; i++)
-            if (chunk[i] === 10) {
-              const segment = chunk.subarray(from, i);
-              if (!dropping) {
-                if (pending.length + segment.length <= 1_048_576)
-                  this.record(
-                    Buffer.concat([pending, segment]).toString("utf8"),
-                    position,
-                    cache,
-                  );
-                else
-                  cache.warnings.add(
-                    "Oversized transcript records were skipped; tool output and embedded images are not imported.",
-                  );
-              }
-              position += pending.length + segment.length + 1;
-              pending = Buffer.alloc(0);
-              dropping = false;
-              from = i + 1;
-              cache.offset = position;
+          for (let i = chunk.indexOf(10); i >= 0; i = chunk.indexOf(10, from)) {
+            const segment = chunk.subarray(from, i);
+            if (!dropping) {
+              if (pendingLength + segment.length <= 1_048_576)
+                this.record(
+                  (pendingLength
+                    ? Buffer.concat([...pending, segment])
+                    : segment
+                  ).toString("utf8"),
+                  position,
+                  cache,
+                );
+              else
+                cache.warnings.add(
+                  "Oversized transcript records were skipped; tool output and embedded images are not imported.",
+                );
             }
+            position += pendingLength + segment.length + 1;
+            pending = [];
+            pendingLength = 0;
+            dropping = false;
+            from = i + 1;
+            cache.offset = position;
+          }
           const rest = chunk.subarray(from);
-          if (!dropping && pending.length + rest.length <= 1_048_576)
-            pending = Buffer.concat([pending, rest]);
-          else {
-            position += pending.length + rest.length;
-            pending = Buffer.alloc(0);
+          if (!dropping && pendingLength + rest.length <= 1_048_576) {
+            if (rest.length) pending.push(rest);
+            pendingLength += rest.length;
+          } else {
+            position += pendingLength + rest.length;
+            pending = [];
+            pendingLength = 0;
             dropping = true;
             cache.warnings.add(
               "Oversized transcript records were skipped; tool output and embedded images are not imported.",

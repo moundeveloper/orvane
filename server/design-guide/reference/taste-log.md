@@ -136,3 +136,8 @@ Quotes are the owner's own words (typos kept out). Newest last. Add to this file
 
 - Picked "Tile grid" (UI Maker workspace-panel-new-app r1) over Grouped list, Filter list and Even chips: the twelve Create buttons become a 3-column grid of icon tiles under a small "New app" label, without the word "Create". Then asked for a Search apps field on it (v3).
 - The loose wrap of actions below it (Recover, Edit action wheel, Action library, Custom tools, Restore, Canvas rewind, backups) should also be redesigned ("improve this section with better variations"); round r2 is open.
+
+## Project folder picker (30.11.2026)
+
+- Called the old new-chat folder field "dogwater": a raw path field plus Browse, and a "Use this folder" button at the bottom of the list, is not a comfortable way to pick a folder.
+- Picked "Start cards + Pinned popover" (UI Maker `project-folder-picker` r1) over "Two panes": a new chat shows the pinned projects as cards (Git workspaces plus folders pinned from the browser), Alt+1-9 picks one; "Other folder" (Alt+O) opens a popover with pinned rows on top, a clickable path, and folders you pick straight from the row (Enter), → to go inside. Wanted in Agent sessions and the AI launcher alike.

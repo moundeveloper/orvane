@@ -252,7 +252,9 @@ export class GitService {
       case "git_history": {
         const p = gitSchemas.git_history.parse(args),
           workspace = this.workspace(p.workspaceId);
-        const [head, branch, output] = await Promise.all([
+        // Each Git launch costs ~90 ms on Windows, so commands that do not
+        // depend on each other run together: refs first, then mainline + log.
+        const [head, branch, output, remoteDefaultOutput, refRevision] = await Promise.all([
           git(workspace.path, ["rev-parse", "--verify", "HEAD"]).catch(
             () => "",
           ),
@@ -266,6 +268,24 @@ export class GitService {
             "for-each-ref",
             "--format=%(objectname)%00%(*objectname)%00%(refname)%00%(refname:short)",
           ]),
+          git(workspace.path, [
+            "symbolic-ref",
+            "--quiet",
+            "refs/remotes/origin/HEAD",
+          ]).catch(() => ""),
+          // Its result is used only when the ref is not HEAD of an empty
+          // repository; a failure surfaces then, as before.
+          p.ref
+            ? git(workspace.path, [
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                `${p.ref}^{commit}`,
+              ]).then(
+                (value) => ({ value }),
+                (error: unknown) => ({ error }),
+              )
+            : undefined,
         ]);
         const refs: GitRef[] = output
           .trim()
@@ -284,13 +304,7 @@ export class GitService {
                   : "remote",
             };
           });
-        const remoteDefault = (
-          await git(workspace.path, [
-            "symbolic-ref",
-            "--quiet",
-            "refs/remotes/origin/HEAD",
-          ]).catch(() => "")
-        ).trim();
+        const remoteDefault = remoteDefaultOutput.trim();
         const mainRef =
           refs.find((ref) => ref.fullName === remoteDefault) ||
           refs.find((ref) => ref.fullName === "refs/heads/main") ||
@@ -298,33 +312,23 @@ export class GitService {
           refs.find((ref) =>
             /^refs\/remotes\/[^/]+\/(main|master)$/.test(ref.fullName),
           );
-        const mainline = mainRef
-          ? (
-              await git(workspace.path, [
+        let revision = "--all";
+        if (refRevision && (p.ref !== "HEAD" || head.trim())) {
+          if ("error" in refRevision) throw refRevision.error;
+          revision = refRevision.value.trim();
+        }
+        const [mainlineOutput, log] = await Promise.all([
+          mainRef
+            ? git(workspace.path, [
                 "rev-list",
                 "--first-parent",
                 `--max-count=${p.offset + p.limit + 1}`,
                 mainRef.hash,
                 "--",
               ])
-            )
-              .trim()
-              .split(/\r?\n/)
-              .filter(Boolean)
-          : [];
-        let revision = "--all";
-        if (p.ref && (p.ref !== "HEAD" || head.trim()))
-          revision = (
-            await git(workspace.path, [
-              "rev-parse",
-              "--verify",
-              "--end-of-options",
-              `${p.ref}^{commit}`,
-            ])
-          ).trim();
-        const log =
+            : "",
           (p.ref === "HEAD" ? head.trim() : head.trim() || refs.length)
-            ? await git(workspace.path, [
+            ? git(workspace.path, [
                 "log",
                 p.order === "topo" ? "--topo-order" : "--date-order",
                 "--no-show-signature",
@@ -337,7 +341,9 @@ export class GitService {
                 revision,
                 "--",
               ])
-            : "";
+            : "",
+        ]);
+        const mainline = mainlineOutput.trim().split(/\r?\n/).filter(Boolean);
         const fields = log.split("\0");
         let commits: GitCommit[] = [];
         for (let i = 0; i + 4 < fields.length; i += 5)

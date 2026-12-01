@@ -535,6 +535,21 @@ header :deep(.launcher-provider) {
 .launcher-new-chat :deep(.cs-dock) {
   max-height: min(52dvh, 440px);
 }
+/* The project folder browser sits in the flow above the cards here: the
+   launcher grows with it instead of clipping a popover above the dock. */
+.launcher-new-chat :deep(.cs-picker-anchor:has(> .folder-browser)) {
+  position: static;
+  height: auto;
+  margin: 0 0 8px;
+  max-width: none;
+}
+.launcher-new-chat :deep(.folder-browser) {
+  position: relative;
+  bottom: auto;
+  width: 100%;
+  max-height: min(36dvh, 320px);
+  box-shadow: 0 1px 2px #263f5514;
+}
 .launcher-preparing,
 .agent-error {
   margin: 0;
@@ -659,8 +674,11 @@ html.orvane-themed .workspace.workspace-wallpaper .agent-launcher {
   box-shadow: none;
   backdrop-filter: none;
 }
-.workspace-wallpaper .agent-launcher :is(.launcher-new-chat, .launcher-chat) .cs-folder input {
-  background: color-mix(in srgb, var(--launcher-field-base) 82%, transparent);
+.workspace-wallpaper .agent-launcher :is(.launcher-new-chat, .launcher-chat) .pc-cards {
+  --pc-card: color-mix(in srgb, var(--launcher-field-base) 52%, transparent);
+  --pc-card-hover: color-mix(in srgb, var(--launcher-field-base) 72%, transparent);
+  --pc-pressed: color-mix(in srgb, var(--launcher-field-base) 88%, transparent);
+  --pc-faint: var(--launcher-muted);
 }
 /* The message field stays part of its glass field while typing. */
 /* (Specificity beats the themed floating-panel field focus rule in style.css.) */
@@ -746,8 +764,11 @@ html.orvane-themed .workspace-wallpaper:not(.wallpaper-dark) .agent-launcher .la
 .workspace.wallpaper-dark .agent-launcher :is(.launcher-new-chat, .launcher-chat) :is(.cs-card, .cs-composer.agent-composer) {
   background: rgb(255 255 255 / 8%);
 }
-.workspace.wallpaper-dark .agent-launcher :is(.launcher-new-chat, .launcher-chat) .cs-folder input {
-  background: rgb(255 255 255 / 10%);
+.workspace.wallpaper-dark .agent-launcher :is(.launcher-new-chat, .launcher-chat) .pc-cards {
+  --pc-card: rgb(255 255 255 / 8%);
+  --pc-card-hover: rgb(255 255 255 / 12%);
+  --pc-pressed: rgb(255 255 255 / 12%);
+  --pc-hover-border: rgb(255 255 255 / 28%);
 }
 .workspace.wallpaper-dark .agent-launcher :is(.launcher-new-chat, .launcher-chat) :is(input, textarea)::placeholder {
   color: var(--launcher-muted);
@@ -876,7 +897,7 @@ html.orvane-themed .workspace.wallpaper-dark .agent-launcher .launcher-chat :is(
 }
 .workspace.workspace-wallpaper:not(.wallpaper-dark) .agent-launcher
   :is(.launcher-keys, .launcher-keys kbd, .launcher-tabs button:not([aria-selected="true"]), .session-label,
-      .session-row:not([aria-selected="true"]) :is(.session-title span, .session-state), .cs-folder label span,
+      .session-row:not([aria-selected="true"]) :is(.session-title span, .session-state),
       .cs-context kbd, .au-pill:not(.high, .full), .cs-message-meta time, .total, .dur, .kind, .strip-label small,
       .cr-pct) {
   color: var(--launcher-muted);
@@ -890,13 +911,10 @@ html.orvane-themed .workspace.wallpaper-dark .agent-launcher .launcher-chat :is(
 .workspace.workspace-wallpaper:not(.wallpaper-dark) .agent-launcher .cs-skill.cs-skill-add:disabled {
   color: color-mix(in oklab, var(--dock-hover-text) 64%, var(--launcher-field-base));
 }
-/* Dark glass: the folder path, the run activity strip and the context
+/* Dark glass: the run activity strip and the context
    percentage use the light text; UI Maker cards stay light cards with their
    own dark text. */
-.workspace.wallpaper-dark .agent-launcher .cs-folder input {
-  color: var(--dock-dark-text);
-}
-.workspace.wallpaper-dark .agent-launcher :is(.launcher-new-chat, .launcher-chat) :is(.cs-folder label span, .cr-pct) {
+.workspace.wallpaper-dark .agent-launcher :is(.launcher-new-chat, .launcher-chat) .cr-pct {
   color: var(--launcher-muted);
 }
 .workspace.wallpaper-dark .agent-launcher .launcher-chat :is(.strip-label, .strip-label strong, .strip-label em, button.row strong, .state.is-running) {
@@ -1064,6 +1082,16 @@ html:has(.workspace.wallpaper-dark :is(.agent-launcher, .groups-panel)) :is(body
   caret-color: var(--pop-text);
 }
 html:has(.workspace.wallpaper-dark :is(.agent-launcher, .groups-panel)) :is(body > .select-popover, .agent-launcher .select-popover) .select-search::placeholder {
+  color: var(--pop-muted);
+}
+/* The project folder browser's search field, focused or not. */
+html:has(.workspace.wallpaper-dark .agent-launcher) .agent-launcher .folder-browser .fb-search input.fb-input:is(*, :focus) {
+  background-color: var(--pop-field);
+  box-shadow: none;
+  color: var(--pop-text);
+  caret-color: var(--pop-text);
+}
+html:has(.workspace.wallpaper-dark .agent-launcher) .agent-launcher .folder-browser .fb-search input.fb-input::placeholder {
   color: var(--pop-muted);
 }
 html:has(.workspace.wallpaper-dark :is(.agent-launcher, .groups-panel)) :is(body > .select-popover, .agent-launcher .select-popover) :is(kbd, .cr-pop footer button) {

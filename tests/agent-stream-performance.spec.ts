@@ -164,3 +164,29 @@ for (const views of [1, 2]) {
     }
   });
 }
+
+test("a background refresh updating one session leaves the other sidebar rows idle", async ({ page }) => {
+  test.setTimeout(150000);
+  const stamp = 1764000000000;
+  const sessions = Array.from({ length: 600 }, (_, i) => ({
+    key: "history-" + i, sessionId: String(i), title: "History " + i,
+    project: "C:/Example", updatedAt: stamp, bytes: 100,
+  }));
+  let changed = false;
+  await page.route("**/__orvane/agents/sessions", (route) => route.fulfill({
+    json: { sessions: changed ? [{ ...sessions[0], title: "Updated chat", updatedAt: stamp + 1 }, ...sessions.slice(1)] : sessions, runs: [] },
+  }));
+  await page.goto("/host-agents.html", { waitUntil: "domcontentloaded" });
+  await expect(page.locator(".cs-session-list time")).toHaveCount(sessions.length);
+  await page.evaluate((stamp) => {
+    const original = Date.prototype.toISOString;
+    Object.assign(window, { oldRowsFormatted: 0 });
+    Date.prototype.toISOString = function () {
+      if (this.valueOf() === stamp) (window as Window & { oldRowsFormatted: number }).oldRowsFormatted++;
+      return original.call(this);
+    };
+  }, stamp);
+  changed = true;
+  await expect(page.getByTitle("Updated chat", { exact: true })).toBeVisible({ timeout: 20000 });
+  expect(await page.evaluate(() => (window as Window & { oldRowsFormatted: number }).oldRowsFormatted)).toBe(0);
+});

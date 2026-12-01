@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import type { BrowserContext, Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
+import { chooseProjectFolder, projectFolder } from "./helpers/projectFolder";
 import { agentArgs, agentEnvironment, codexHasOrvaneMcp } from "../server/agent-cli";
 
 const claudeId = "11111111-1111-4111-8111-111111111111";
@@ -111,7 +112,8 @@ test("the AI launcher starts in Surveying and global search can reopen the sessi
   expect(await launcher.evaluate(material)).toEqual(banner);
   // The same composer as Agent sessions: its Send sits in the context ring.
   await expect(launcher.locator(".cs-composer .cs-send")).toBeVisible();
-  await expect(launcher.getByRole("textbox", { name: "Project folder" })).toHaveValue(/Surveying/);
+  await expect(projectFolder(launcher)).toHaveAttribute("title", /Surveying/);
+  await launcher.screenshot({ path: info.outputPath("launcher-project-cards.png") });
   // Pasting a picture into New task attaches it like in Agent sessions.
   const pasted = await prompt.evaluate(async (field) => {
     const canvas = document.createElement("canvas");
@@ -150,7 +152,7 @@ test("the AI launcher starts in Surveying and global search can reopen the sessi
   await expect(launcher).toHaveCount(0);
   await page.keyboard.press("Control+Shift+k");
   await expect(prompt).toHaveValue("Keep this draft");
-  await expect(launcher.getByRole("textbox", { name: "Project folder" })).toHaveValue(/Surveying/);
+  await expect(projectFolder(launcher)).toHaveAttribute("title", /Surveying/);
   await prompt.press("End");
   await prompt.press("Shift+Enter");
   await expect(prompt).toHaveValue("Keep this draft\n");
@@ -346,7 +348,7 @@ test("queued follow-ups drain in order and keep the Codex session", async ({ pag
   const { directory, project } = await fixture(context);
   const app = await openApp(page);
   await app.getByRole("button", { name: "Codex", exact: true }).click();
-  await app.getByRole("textbox", { name: "Project folder" }).fill(project);
+  await chooseProjectFolder(app, project);
   const composer = app.getByRole("textbox", { name: "Message", exact: true });
   await composer.fill("Survey the launcher workflow for follow-ups");
   await composer.press("Enter");
@@ -395,7 +397,7 @@ test("a long queued follow-up keeps its buttons inside the conversation", async 
   const { directory, project } = await fixture(context);
   const app = await openApp(page);
   await app.getByRole("button", { name: "Codex", exact: true }).click();
-  await app.getByRole("textbox", { name: "Project folder" }).fill(project);
+  await chooseProjectFolder(app, project);
   const composer = app.getByRole("textbox", { name: "Message", exact: true });
   await composer.fill("Survey the launcher workflow for follow-ups");
   await composer.press("Enter");
@@ -583,7 +585,7 @@ test("sessions split into Hyprland-style tiles that resize, swap, close and pers
   // The first session stays loaded beside the new pane.
   await expect(reading).toHaveCount(0, { timeout: 15_000 });
   const pane = tiles.locator(top + ".agent-tile:not([data-tile=host])");
-  await expect(pane.getByRole("textbox", { name: "Project folder" })).toBeFocused();
+  await expect(pane.getByRole("textbox", { name: "Message", exact: true })).toBeFocused();
   await expect(pane.locator(".cs-session-header strong").first()).toHaveText("New Claude Code session");
   await expect(tiles.locator(":scope > .agent-tiles-frames > .agent-tile-frame.focused")).toHaveCount(1);
   await page.waitForTimeout(600);
@@ -614,7 +616,7 @@ test("sessions split into Hyprland-style tiles that resize, swap, close and pers
   await expect(gap).toHaveAttribute("aria-valuenow", "50");
 
   // Alt+arrows move focus, Alt+Shift+arrows swap panes.
-  await pane.getByRole("textbox", { name: "Project folder" }).press("Alt+ArrowLeft");
+  await pane.getByRole("textbox", { name: "Message", exact: true }).press("Alt+ArrowLeft");
   await expect(hostTile).toHaveClass(/focused/);
   await page.keyboard.press("Alt+Shift+ArrowRight");
   await page.waitForTimeout(600);
@@ -631,7 +633,7 @@ test("sessions split into Hyprland-style tiles that resize, swap, close and pers
   await page.mouse.up();
   await page.waitForTimeout(600);
   expect((await box(pane)).x).toBeGreaterThan((await box(hostTile)).x);
-  await pane.getByRole("textbox", { name: "Project folder" }).press("Alt+Shift+ArrowLeft");
+  await pane.getByRole("textbox", { name: "Message", exact: true }).press("Alt+Shift+ArrowLeft");
   await page.waitForTimeout(600);
   expect((await box(hostTile)).x).toBeGreaterThan((await box(pane)).x);
 
@@ -643,9 +645,9 @@ test("sessions split into Hyprland-style tiles that resize, swap, close and pers
   expect((await box(hostTile)).x).toBeGreaterThan((await box(pane)).x);
 
   // Ctrl+Shift+W can close successive panes without another click.
-  await pane.getByRole("textbox", { name: "Project folder" }).press("Alt+Shift+Minus");
+  await pane.getByRole("textbox", { name: "Message", exact: true }).press("Alt+Shift+Minus");
   await expect(tile).toHaveCount(3);
-  await expect(tiles.locator(top + ".agent-tile.focused").getByRole("textbox", { name: "Project folder" })).toBeFocused();
+  await expect(tiles.locator(top + ".agent-tile.focused").getByRole("textbox", { name: "Message", exact: true })).toBeFocused();
   await page.keyboard.press("Control+Shift+W");
   await expect(tile).toHaveCount(2);
   await page.keyboard.press("Control+Shift+W");
@@ -660,7 +662,7 @@ test("context ring shows the latest Codex transcript usage", async ({ page, cont
   const { project } = await fixture(context);
   const app = await openApp(page);
   await app.getByRole("button", { name: "Codex", exact: true }).click();
-  await app.getByRole("textbox", { name: "Project folder" }).fill(project);
+  await chooseProjectFolder(app, project);
   const composer = app.getByRole("textbox", { name: "Message", exact: true });
   await composer.fill("Check context usage");
   await composer.press("Enter");
@@ -794,9 +796,7 @@ test("starts and resumes Codex from the sessions app and Ctrl+K", async ({
     page.getByRole("option", { name: /New Codex session/ }),
   ).toBeVisible();
   await palette.press("Enter");
-  await app.getByRole("textbox", { name: "Project folder" }).fill(project);
-  await app.getByRole("button", { name: "Browse", exact: true }).click();
-  await app.getByRole("button", { name: "Use this folder" }).click();
+  await chooseProjectFolder(app, project);
   const composer = app.getByRole("textbox", { name: "Message", exact: true });
   await composer.fill("Start Codex here");
   await composer.press("Shift+Enter");
@@ -808,7 +808,7 @@ test("starts and resumes Codex from the sessions app and Ctrl+K", async ({
     timeout: 20_000,
   });
   await expect(
-    app.getByRole("textbox", { name: "Project folder" }),
+    app.getByRole("group", { name: "Project folder" }),
   ).toHaveCount(0);
   await expect(chat.getByText(/Start Codex here/)).toBeVisible();
   await expect(chat.getByText("Injected context")).toHaveCount(0);
@@ -1364,4 +1364,101 @@ test("a mock the agent presents shows as a card that opens UI Maker", async ({ p
   // No UI Maker app on this canvas: the card says why instead of failing silently.
   await card.getByRole("button", { name: /Open in UI Maker/ }).click();
   await expect(card.locator(".mr-hint")).toHaveText("No matching UI Maker app is on the canvas.");
+});
+
+test("new chat project folder: pinned cards, folder browser and Alt keys", async ({ page, context }, info) => {
+  test.setTimeout(90_000);
+  const { directory, project } = await fixture(context);
+  await Promise.all(["alpha", "beta"].map((name) => mkdir(join(project, name), { recursive: true })));
+  const app = await openApp(page);
+  await app.getByRole("button", { name: "Codex", exact: true }).click();
+  const cards = app.getByRole("group", { name: "Project folder" });
+  const composer = app.getByRole("textbox", { name: "Message", exact: true });
+  // No folder yet: Send opens the folder browser instead of starting.
+  await composer.fill("Plan the picker");
+  await composer.press("Enter");
+  const browser = app.getByRole("dialog", { name: "Choose a project folder" });
+  const field = browser.getByRole("textbox", { name: "Project folder" });
+  await expect(field).toBeFocused();
+  // A typed path + Tab goes inside; typing filters; Enter picks the row.
+  await field.fill(project);
+  await field.press("Tab");
+  await expect(browser.locator(".fb-here")).toHaveText("project");
+  await expect(browser.getByRole("option", { name: /alpha/ })).toBeVisible();
+  await field.fill("bet");
+  await expect(browser.getByRole("option", { name: /alpha/ })).toHaveCount(0);
+  await field.press("Enter");
+  await expect(browser).toHaveCount(0);
+  await expect(projectFolder(app)).toHaveAttribute("title", join(project, "beta"));
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue("Plan the picker");
+  // Alt+O reopens it; → goes inside, ← back up; Ctrl+P pins the row.
+  await composer.press("Alt+o");
+  await expect(field).toBeFocused();
+  await expect(browser.locator(".fb-here")).toHaveText("project");
+  await field.press("ArrowDown");
+  const alpha = browser.getByRole("option", { name: /alpha/ });
+  await alpha.hover();
+  await field.press("Control+p");
+  await expect(alpha.getByRole("button", { name: "Unpin alpha" })).toBeVisible();
+  await page.mouse.move(5, 5);
+  await page.screenshot({ path: info.outputPath("folder-browser.png") });
+  await field.press("ArrowRight");
+  await expect(browser.locator(".fb-here")).toHaveText("alpha");
+  await field.press("ArrowLeft");
+  await expect(browser.locator(".fb-here")).toHaveText("project");
+  // Esc closes and leaves the folder as it was.
+  await field.press("Escape");
+  await expect(browser).toHaveCount(0);
+  await expect(projectFolder(app)).toHaveAttribute("title", join(project, "beta"));
+  // The pinned folder is a card; Alt+1 picks it from the composer.
+  const pinned = cards.getByRole("button", { name: /alpha/ }).first();
+  await expect(pinned).toBeVisible();
+  await composer.press("Alt+1");
+  await expect(projectFolder(app)).toHaveAttribute("title", join(project, "alpha"));
+  await page.screenshot({ path: info.outputPath("project-cards.png") });
+  // Pins live in the workspace database: they survive a reload.
+  await page.reload();
+  await app.getByRole("button", { name: "Codex", exact: true }).click();
+  await expect(cards.getByRole("button", { name: /alpha/ }).first()).toBeVisible({ timeout: 15_000 });
+  await cards.getByRole("button", { name: "Unpin alpha" }).click();
+  await expect(cards.getByRole("button", { name: /alpha/ })).toHaveCount(0);
+  // The AI launcher's New task has the same cards and browser, not clipped.
+  await page.keyboard.press("Control+Shift+k");
+  const launcher = page.getByRole("dialog", { name: "AI launcher" });
+  const prompt = launcher.getByRole("textbox", { name: "Message", exact: true });
+  await expect(prompt).toBeFocused({ timeout: 15_000 });
+  await expect(launcher.getByRole("group", { name: "Project folder" })).toBeVisible();
+  await prompt.press("Alt+o");
+  const launcherBrowser = launcher.getByRole("dialog", { name: "Choose a project folder" });
+  await expect(launcherBrowser.getByRole("textbox", { name: "Project folder" })).toBeFocused();
+  const top = await launcherBrowser.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.left + 20, r.top + 12));
+  });
+  await page.screenshot({ path: info.outputPath("launcher-folder-browser.png") });
+  expect(top).toBe(true);
+  void directory;
+});
+
+test("an unchanged session list is not sent again, and a new session still reaches the sidebar", async ({ page, context }) => {
+  test.setTimeout(90_000);
+  const { directory, project } = await fixture(context);
+  const app = await openApp(page);
+  await expect(app.getByRole("button", { name: /Existing Claude project/ })).toBeVisible();
+  const first = await (await page.request.post(base + "sessions", { data: {} })).json();
+  expect(first.sessions.length).toBe(1);
+  expect(typeof first.revision).toBe("string");
+  const again = await (await page.request.post(base + "sessions", { data: { since: first.revision } })).json();
+  expect(again).toEqual({ unchanged: true, revision: first.revision, runs: expect.any(Array) });
+  // The sidebar's own polls ask with their revision and get the short reply.
+  const polled = page.waitForRequest((request) =>
+    request.url().endsWith(base + "sessions") && JSON.parse(request.postData() || "{}").since === first.revision,
+  );
+  await polled;
+  const id = "55555555-5555-4555-8555-555555555555";
+  await writeFile(join(directory, "claude-projects", "test-project", id + ".jsonl"), JSON.stringify({
+    type: "user", sessionId: id, cwd: project, message: { content: "Second session arrives later" },
+  }) + "\n");
+  await expect(app.getByRole("button", { name: /Second session arrives later/ })).toBeVisible({ timeout: 20_000 });
 });

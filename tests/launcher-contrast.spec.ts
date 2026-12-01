@@ -55,6 +55,13 @@ test("AI launcher text stays readable on Auto tint glass", async ({}, info) => {
           report.push(...lines.map((line) => `${wall} ${palette} ${label}: ${line}`));
         };
         await run("new task");
+        // The project folder browser (Alt+O) follows the same glass.
+        await launcher.getByRole("textbox", { name: "Message", exact: true }).press("Alt+o");
+        await expect(launcher.locator(".folder-browser .fb-row").first()).toBeVisible({ timeout: 15_000 });
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: info.outputPath(`folder-browser-${wall}-${palette}.png`) });
+        await run("folder browser", "#agent-launcher .folder-browser");
+        await page.keyboard.press("Escape");
         await launcher.locator(".launcher-provider").click();
         await page.waitForTimeout(500);
         await run("provider dropdown", ".agent-launcher-popovers .select-popover");

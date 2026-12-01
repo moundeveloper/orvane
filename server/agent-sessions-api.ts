@@ -4,6 +4,7 @@ import { extname, isAbsolute, join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createReadStream, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { z } from "zod";
 import { SessionTranscripts } from "./session-transcripts.ts";
@@ -17,6 +18,8 @@ import { agentDelegationSchema } from "../src/agentDelegation.ts";
 import { AgentDelegations } from "./agent-delegation.ts";
 import { configuredOrvaneHost } from "./orvane-host.ts";
 import { defaultModesKey, HostAgentChat } from "./orvane-host-chat.ts";
+
+const pinnedFoldersKey = "agent-pinned-folders";
 import { hostAgentGateway } from "./orvane-host-agents.ts";
 import { LocalDatabase } from "./database.ts";
 import { HostSettings, hostSettingsAction } from "./orvane-host-settings.ts";
@@ -510,11 +513,14 @@ export function agentSessionsApi(directory: string): Plugin {
         profiles.resolve(value === undefined ? profiles.newChatProfileId : profileId.parse(value));
       if (op.startsWith("claude-profile")) return reply(200, await accountOp(service, op, args));
       if (op === "sessions") {
+        const { since } = z.object({ since: z.string().max(100).optional() }).parse(args);
         const lists = await Promise.all([claude.all(), codex.list()]);
-        return reply(200, {
-          sessions: lists.flat().sort((a, b) => b.updatedAt - a.updatedAt),
-          runs: runner.recent(),
-        });
+        const sessions = lists.flat().sort((a, b) => b.updatedAt - a.updatedAt);
+        // A poll that already holds this catalogue gets only the live runs.
+        const revision = createHash("sha1").update(JSON.stringify(sessions)).digest("base64url");
+        return reply(200, since === revision
+          ? { unchanged: true, revision, runs: runner.recent() }
+          : { sessions, revision, runs: runner.recent() });
       }
       if (op === "slash") {
         const { provider, folder, profileId: account } = z
@@ -932,6 +938,19 @@ export function agentSessionsApi(directory: string): Plugin {
         const db = new LocalDatabase(workspacePath(namespace).file);
         try { db.saveAppData(defaultModesKey, modes); } finally { db.close(); }
         return reply(200, { ok: true });
+      }
+      // Folders pinned in the new chat's project picker. With `folders` it
+      // replaces the list; without, it reads it.
+      if (op === "pinned-folders") {
+        const { folders } = z.strictObject({
+          folders: z.array(z.string().min(1).max(1024).refine(isAbsolute, "Pin an absolute folder path.")).max(40).optional(),
+        }).parse(args);
+        const db = new LocalDatabase(workspacePath(namespace).file);
+        try {
+          if (folders) db.saveAppData(pinnedFoldersKey, [...new Set(folders)]);
+          const saved = db.appData(pinnedFoldersKey);
+          return reply(200, { folders: Array.isArray(saved) ? saved.filter((item) => typeof item === "string") : [] });
+        } finally { db.close(); }
       }
       return await operate(namespace, op, args, url, res, reply);
     } catch (error) {

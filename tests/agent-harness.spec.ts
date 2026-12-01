@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
+import { chooseProjectFolder, projectFolder } from "./helpers/projectFolder";
 
 const claudeId = "11111111-1111-4111-8111-111111111111";
 const otherId = "33333333-3333-4333-8333-333333333333";
@@ -322,13 +323,13 @@ test("pin a new Codex draft, answer Plan questions and preview a viewed image", 
   const composer = side.getByRole("textbox", { name: "Message", exact: true });
   await expect(composer).toHaveValue("Choose the panel layout", { timeout: 30_000 });
   await expect(side.getByText("Codex can write in the workspace.", { exact: false })).toHaveCount(0);
-  await side.getByRole("textbox", { name: "Project folder" }).fill(project);
+  await chooseProjectFolder(side, project);
   await side.getByRole("button", { name: "Edits: Auto-accept" }).click();
   await expect(side.getByRole("button", { name: "Edits: Plan only" })).toBeVisible();
   await composer.fill("Choose the panel layout and review layout.png");
   await page.reload();
   await expect(composer).toHaveValue("Choose the panel layout and review layout.png", { timeout: 30_000 });
-  await expect(side.getByRole("textbox", { name: "Project folder" })).toHaveValue(project);
+  await expect(projectFolder(side)).toHaveAttribute("title", project);
   await expect(side.getByRole("button", { name: "Edits: Plan only" })).toBeVisible();
   await composer.press("Enter");
   const card = side.getByRole("group", { name: "Questions from Codex" });
@@ -382,7 +383,7 @@ test("default mode, live order of text and steps, failed cross, scrolled-up view
   await page.screenshot({ path: info.outputPath("default-mode.png") });
 
   await app.getByRole("button", { name: "Claude", exact: true }).click();
-  await app.getByRole("textbox", { name: "Project folder" }).fill(project);
+  await chooseProjectFolder(app, project);
   const composer = app.getByRole("textbox", { name: "Message", exact: true });
   await composer.fill("Allow this change");
   await composer.press("Enter");
@@ -526,7 +527,7 @@ test("a picture read during a turn shows as a tile that opens the preview", asyn
   await writeFile(join(project, "notes.txt"), "notes");
   const app = await openApp(page);
   await app.getByRole("button", { name: "Claude", exact: true }).click();
-  await app.getByRole("textbox", { name: "Project folder" }).fill(project);
+  await chooseProjectFolder(app, project);
   const composer = app.getByRole("textbox", { name: "Message", exact: true });
   await composer.fill("Read the target picture");
   await composer.press("Enter");

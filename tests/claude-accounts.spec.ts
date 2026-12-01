@@ -1,4 +1,5 @@
 import { test, expect, type BrowserContext, type Page } from "./fixtures";
+import { chooseProjectFolder } from "./helpers/projectFolder";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -162,7 +163,7 @@ test("approved account settings and picker work in the app with keyboard and out
   await app.screenshot({ path: info.outputPath("claude-accounts-settings.png") });
   const work = (await api("claude-profiles")).profiles.find((p: any) => p.name === "Work");
   await app.getByRole("button", { name: "Claude", exact: true }).click();
-  await app.getByRole("textbox", { name: "Project folder", exact: true }).fill(project);
+  await chooseProjectFolder(app, project);
   const trigger = app.locator(".ap-trigger");
   await expect(trigger).toBeVisible();
   await trigger.focus();
