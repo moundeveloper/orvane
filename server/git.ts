@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { realpathSync, watch, type FSWatcher } from "node:fs";
 import { access, readdir, realpath, stat } from "node:fs/promises";
 import {
   basename,
@@ -165,6 +166,88 @@ function files(output: string): GitFile[] {
     if (fields[i]) result.push({ status: fields[i]!, path: fields[i + 1]! });
   return result;
 }
+/** HEAD, branch, refs and origin's default branch: four Git launches. */
+type RefState = readonly [head: string, branch: string, refs: string, remoteDefault: string];
+// Two launches instead of four: rev-parse prints HEAD's commit and its short
+// branch name ("HEAD" when detached), and for-each-ref's symref column holds
+// origin/HEAD's target. A repository without commits takes the long way.
+async function readRefs(path: string): Promise<RefState> {
+  const [heads, output] = await Promise.all([
+    git(path, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).catch(() => undefined),
+    git(path, [
+      "for-each-ref",
+      "--format=%(objectname)%00%(*objectname)%00%(refname)%00%(refname:short)%00%(symref)",
+    ]),
+  ]);
+  const lines = output.split("\n").filter(Boolean).map((line) => line.split("\0"));
+  const refs = lines.map((fields) => fields.slice(0, 4).join("\0")).join("\n") + (lines.length ? "\n" : "");
+  const remoteDefault = lines.find((fields) => fields[2] === "refs/remotes/origin/HEAD")?.[4] ?? "";
+  if (heads !== undefined) {
+    const [head = "", name = ""] = heads.trim().split(/\r?\n/);
+    return [head, name === "HEAD" ? "" : name, refs, remoteDefault];
+  }
+  const branch = await git(path, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => "");
+  return ["", branch, refs, remoteDefault];
+}
+// Ref state is kept per repository while a watcher on its Git folders sees
+// no ref change. Git changes HEAD, packed-refs and refs/* by renaming a
+// `.lock` file over them, so only renames there count; Windows also reports
+// plain reads, which must not. A minute's age reloads it regardless.
+const refWatches = new Map<string, { ready: boolean; watchers: FSWatcher[] }>();
+const refCache = new Map<string, { at: number; value: Promise<RefState> }>();
+const REF_CHANGE = /^(HEAD|packed-refs|(refs|reftable)[\\/].+)$/;
+function forgetRefs(path: string) {
+  refCache.delete(path);
+}
+function watchRefs(path: string) {
+  if (refWatches.has(path)) return refWatches.get(path)!;
+  const state = { ready: false, watchers: [] as FSWatcher[] };
+  refWatches.set(path, state);
+  const drop = () => {
+    for (const watcher of state.watchers) watcher.close();
+    if (refWatches.get(path) === state) refWatches.delete(path);
+    forgetRefs(path);
+  };
+  void git(path, ["rev-parse", "--absolute-git-dir", "--git-common-dir"])
+    .then((output) => {
+      if (refWatches.get(path) !== state) return;
+      const dirs = [...new Set(output.trim().split(/\r?\n/).map((dir) => realpathSync.native(resolve(path, dir))))];
+      for (const dir of dirs) {
+        const watcher = watch(dir, { recursive: true, persistent: false }, (event, name) => {
+          if (event === "rename" && name && REF_CHANGE.test(String(name).replace(/\.lock$/, ""))) forgetRefs(path);
+        });
+        watcher.on("error", drop);
+        state.watchers.push(watcher);
+      }
+      // Anything read before the watchers existed may already be stale.
+      forgetRefs(path);
+      state.ready = true;
+    })
+    .catch(drop);
+  return state;
+}
+/** Stops every ref watcher (tests, shutdown). */
+export function stopRefWatches() {
+  for (const state of refWatches.values()) for (const watcher of state.watchers) watcher.close();
+  refWatches.clear();
+  refCache.clear();
+}
+async function refState(path: string): Promise<RefState> {
+  const watched = watchRefs(path);
+  const cached = refCache.get(path);
+  if (cached && Date.now() - cached.at < 60_000) return cached.value;
+  const value = readRefs(path);
+  // Only a read made while the watchers run can be reused.
+  if (watched.ready) {
+    const entry = { at: Date.now(), value };
+    refCache.set(path, entry);
+    value.catch(() => {
+      if (refCache.get(path) === entry) refCache.delete(path);
+    });
+  }
+  return value;
+}
+
 export class GitService {
   private db?: LocalDatabase;
   constructor(
@@ -254,25 +337,8 @@ export class GitService {
           workspace = this.workspace(p.workspaceId);
         // Each Git launch costs ~90 ms on Windows, so commands that do not
         // depend on each other run together: refs first, then mainline + log.
-        const [head, branch, output, remoteDefaultOutput, refRevision] = await Promise.all([
-          git(workspace.path, ["rev-parse", "--verify", "HEAD"]).catch(
-            () => "",
-          ),
-          git(workspace.path, [
-            "symbolic-ref",
-            "--quiet",
-            "--short",
-            "HEAD",
-          ]).catch(() => ""),
-          git(workspace.path, [
-            "for-each-ref",
-            "--format=%(objectname)%00%(*objectname)%00%(refname)%00%(refname:short)",
-          ]),
-          git(workspace.path, [
-            "symbolic-ref",
-            "--quiet",
-            "refs/remotes/origin/HEAD",
-          ]).catch(() => ""),
+        const [[head, branch, output, remoteDefaultOutput], refRevision] = await Promise.all([
+          refState(workspace.path),
           // Its result is used only when the ref is not HEAD of an empty
           // repository; a failure surfaces then, as before.
           p.ref

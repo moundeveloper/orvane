@@ -20,6 +20,8 @@ export interface ClaudeAccount {
   sessions: number;
   mcp: boolean;
   auth: { loggedIn: boolean; supported: boolean; email?: string; plan?: string; error?: string; checkedAt: number } | null;
+  /** `auth` is the last known sign-in while a fresh check runs. */
+  checking?: boolean;
   usage: AgentUsage | null;
 }
 interface AccountList {
@@ -38,12 +40,16 @@ export const claudeAccounts = reactive({
 });
 
 let pending: Promise<void> | undefined;
+let recheck: ReturnType<typeof setTimeout> | undefined;
 function apply(data: AccountList) {
   claudeAccounts.list = data.profiles;
   claudeAccounts.newChatProfileId = data.newChatProfileId;
   claudeAccounts.draft = data.draft;
   claudeAccounts.loaded = true;
   claudeAccounts.error = "";
+  // The server answered with saved sign-ins while it checks them again.
+  clearTimeout(recheck);
+  if (data.profiles.some((account) => account.checking)) recheck = setTimeout(() => void loadAccounts(), 1500);
 }
 /** Reload the list; `check` re-reads every account's sign-in now. */
 export function loadAccounts(check = false) {

@@ -265,3 +265,39 @@ test("restore is skipped when the status was changed meanwhile, and a run never 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("the CLI's auth list is kept across restarts until the SDK's files change", async () => {
+  const dir = await temp();
+  try {
+    const sdkHome = join(dir, "sdk"), bin = join(dir, "bin");
+    await mkdir(join(sdkHome, "cli"), { recursive: true });
+    await mkdir(bin);
+    await writeFile(join(sdkHome, "credentials_browser_based.p12"), "one");
+    await writeFile(join(bin, process.platform === "win32" ? "suitecloud.cmd" : "suitecloud"), "@echo off");
+    const calls: string[][] = [];
+    const open = () => createSuiteCloudWorkspace(join(dir, "data"), fakeCli(calls), { saveAuths: true, sdkHome, path: bin });
+    assert.equal((await open().status("4027610_SB1")).authId, "sbx");
+    const first = calls.length;
+    assert.equal(first, 4); // --version, --list, --info × 2
+
+    // A restart with the same SDK files asks the CLI nothing.
+    assert.equal((await open().status("4027610_SB1")).authId, "sbx");
+    assert.equal(calls.length, first);
+
+    // A new login rewrites the credentials: the list is read again.
+    await writeFile(join(sdkHome, "credentials_browser_based.p12"), "two!");
+    await open().status("4027610_SB1");
+    assert.equal(calls.length, first * 2);
+
+    // Removing the CLI changes the stamp too.
+    await rm(join(bin, process.platform === "win32" ? "suitecloud.cmd" : "suitecloud"));
+    await open().status("4027610_SB1");
+    assert.equal(calls.length, first * 3);
+
+    // An explicit refresh always asks.
+    await open().status("4027610_SB1", true);
+    assert.equal(calls.length, first * 4);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

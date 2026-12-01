@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { SharedEventSource } from "../sharedEvents";
 // Comp app: a composition built like an After Effects comp (server/comp.ts).
 // Layers on the left, the live stage in the middle (the same player the
 // comp_* tools render with), the selected layer or the camera on the right,
@@ -376,7 +377,7 @@ function onKey(e: KeyboardEvent) {
 }
 
 // ---------- lifecycle ----------
-let events: EventSource | undefined;
+let events: SharedEventSource | undefined;
 let ignoreUntil = 0;
 let visible = true;
 let observer: IntersectionObserver | undefined;
@@ -399,7 +400,7 @@ async function refreshList() {
 }
 onMounted(() => {
   void load();
-  events = new EventSource(API + "events");
+  events = new SharedEventSource(API + "events");
   events.onmessage = (m) => {
     try {
       const e = JSON.parse(m.data) as { id?: string };

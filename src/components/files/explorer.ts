@@ -1,4 +1,5 @@
 // Shared types and helpers for the File Explorer app.
+import { SharedEventSource } from "../../sharedEvents";
 export type FileEntry = {
   name: string;
   path: string;
@@ -237,7 +238,7 @@ export function fileToken() {
 }
 // One event stream per folder, shared by every listener on it. The callback
 // receives the names that changed (may be empty when the OS does not say).
-const watchers = new Map<string, { source: EventSource; listeners: Set<(names: string[]) => void> }>();
+const watchers = new Map<string, { source: SharedEventSource; listeners: Set<(names: string[]) => void> }>();
 export function watchFolder(dir: string, listener: (names: string[]) => void) {
   const key = dir.toLowerCase();
   let entry = watchers.get(key);
@@ -247,7 +248,7 @@ export function watchFolder(dir: string, listener: (names: string[]) => void) {
     if (stopped || !token) return;
     entry = watchers.get(key);
     if (!entry) {
-      const source = new EventSource(`/__orvane/files/watch?path=${encodeURIComponent(dir)}&t=${token}`);
+      const source = new SharedEventSource(`/__orvane/files/watch?path=${encodeURIComponent(dir)}&t=${token}`);
       entry = { source, listeners: new Set() };
       const current = entry;
       source.addEventListener("change", (event) => {

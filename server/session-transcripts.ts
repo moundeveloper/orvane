@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readdir, open, stat, realpath } from "node:fs/promises";
-import { createReadStream, mkdirSync } from "node:fs";
+import { createReadStream, mkdirSync, realpathSync, watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, relative, isAbsolute } from "node:path";
 import Database from "better-sqlite3";
@@ -107,6 +107,51 @@ export class SessionTranscripts {
     this.db.exec(
       "CREATE TABLE IF NOT EXISTS claude_visuals (session_key TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, anchor_id TEXT, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(session_key,id))",
     );
+    // The session list from the last scan, so a restart only re-reads files
+    // whose size or modification time changed.
+    this.db.exec(
+      "CREATE TABLE IF NOT EXISTS transcript_index (scope TEXT NOT NULL, key TEXT NOT NULL, path TEXT NOT NULL, stamp TEXT NOT NULL, info TEXT, PRIMARY KEY(scope,key))",
+    );
+    this.scope = `${provider}:${profileId}:${this.root}`;
+    try {
+      for (const row of this.db
+        .prepare("SELECT key, path, stamp, info FROM transcript_index WHERE scope = ?")
+        .all(this.scope) as { key: string; path: string; stamp: string; info: string | null }[]) {
+        if (row.info) this.saved.set(row.key, { path: row.path, info: JSON.parse(row.info) });
+        else this.subagents.set(row.key, row.stamp);
+      }
+    } catch {
+      this.saved.clear();
+      this.subagents.clear();
+    }
+  }
+  private readonly scope: string;
+  /** Entries loaded from transcript_index, used until the first scan ends. */
+  private saved = new Map<string, { path: string; info: AgentSession }>();
+  private saveIndex(next: Map<string, { path: string; info: AgentSession }>) {
+    const rows = new Map<string, { path: string; stamp: string; info: string | null }>();
+    for (const [key, { path, info }] of next)
+      rows.set(key, { path, stamp: `${info.bytes}:${info.updatedAt}`, info: JSON.stringify(info) });
+    for (const [key, stamp] of this.subagents)
+      if (!rows.has(key)) rows.set(key, { path: "", stamp, info: null });
+    const old = new Map(
+      (this.db
+        .prepare("SELECT key, stamp, info FROM transcript_index WHERE scope = ?")
+        .all(this.scope) as { key: string; stamp: string; info: string | null }[])
+        .map((row) => [row.key, row]),
+    );
+    const upsert = this.db.prepare(
+      "INSERT INTO transcript_index (scope, key, path, stamp, info) VALUES (?, ?, ?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET path = excluded.path, stamp = excluded.stamp, info = excluded.info",
+    );
+    const remove = this.db.prepare("DELETE FROM transcript_index WHERE scope = ? AND key = ?");
+    this.db.transaction(() => {
+      for (const [key, row] of rows) {
+        const before = old.get(key);
+        if (before?.stamp !== row.stamp || before.info !== row.info)
+          upsert.run(this.scope, key, row.path, row.stamp, row.info);
+      }
+      for (const key of old.keys()) if (!rows.has(key)) remove.run(this.scope, key);
+    })();
   }
   private async allowed(path: string, resolvedRoot?: string) {
     const [root, target] = await Promise.all([
@@ -118,8 +163,54 @@ export class SessionTranscripts {
       throw Error("Session path is outside the transcript directory.");
     return target;
   }
+  private watcher?: FSWatcher;
+  /** Something under the root changed since the last scan began. */
+  private changed = true;
+  /** Files the watcher named since the last scan. Windows also reports a
+   * file being read (its access time), so each is checked before it counts. */
+  private touched = new Set<string>();
+  private async reallyChanged() {
+    const names = [...this.touched];
+    this.touched.clear();
+    // Known files by lower-case relative name, with their size:mtime stamp.
+    const known = new Map<string, string>();
+    for (const { path, info } of this.files.values())
+      known.set(relative(this.root, path).split(/[\\/]/).join("/").toLowerCase(),`${info.bytes}:${info.updatedAt}`);
+    for (const [key, stamp] of this.subagents)
+      known.set(Buffer.from(key.slice(key.lastIndexOf(":") + 1), "base64url").toString().toLowerCase(), stamp);
+    for (const name of names) {
+      if (!name.endsWith(".jsonl")) continue;
+      const now = await stat(join(this.root, name)).catch(() => undefined);
+      if ((now?.isFile() ? `${now.size}:${now.mtimeMs}` : undefined) !== known.get(name)) return true;
+    }
+    return false;
+  }
+  /** Rescan only after a change (at most every 3 s), and every minute in case
+   * a change was missed. Without a watcher, every 3 s as before. */
+  private watchRoot() {
+    if (this.watcher) return;
+    try {
+      // The full path: watching a Windows 8.3 short path trips a libuv assertion.
+      const watcher = watch(realpathSync.native(this.root), { recursive: true, persistent: false }, (_event, name) => {
+        if (name) this.touched.add(String(name).split(/[\\/]/).join("/").toLowerCase());
+        else this.changed = true;
+      });
+      watcher.on("error", () => {
+        watcher.close();
+        if (this.watcher === watcher) this.watcher = undefined;
+        this.changed = true;
+      });
+      this.watcher = watcher;
+      this.changed = true;
+    } catch {
+      /* No folder yet, or watching is unavailable: rescan on a timer. */
+    }
+  }
   async list() {
-    if (!this.indexedAt || Date.now() - this.indexedAt > 3000) {
+    this.watchRoot();
+    const age = Date.now() - this.indexedAt;
+    if (age > 3000 && !this.changed && this.touched.size && (await this.reallyChanged())) this.changed = true;
+    if (!this.indexedAt || age > 60_000 || (age > 3000 && (this.changed || !this.watcher))) {
       this.indexing ||= this.index().finally(() => {
         this.indexing = undefined;
       });
@@ -162,6 +253,7 @@ export class SessionTranscripts {
     }
   }
   private async index() {
+    this.changed = false;
     const next = new Map<string, { path: string; info: AgentSession }>();
     let folders;
     try {
@@ -175,6 +267,7 @@ export class SessionTranscripts {
       throw error;
     }
     let rootReal: Promise<string> | undefined;
+    const seen = new Set<string>();
     for (const folder of folders) {
       if (!folder.isDirectory() || folder.isSymbolicLink()) continue;
       const path = join(this.root, folder.name);
@@ -192,8 +285,9 @@ export class SessionTranscripts {
           rootReal ??= realpath(this.root);
           await this.allowed(file, await rootReal);
           const info = await stat(file),
-            existing = this.files.get(key),
+            existing = this.files.get(key) ?? this.saved.get(key),
             stamp = `${info.size}:${info.mtimeMs}`;
+          seen.add(key);
           if (this.subagents.get(key) === stamp) continue;
           if (
             existing?.info.bytes === info.size &&
@@ -300,6 +394,14 @@ export class SessionTranscripts {
     }
     this.files = next;
     this.indexedAt = Date.now();
+    for (const key of this.subagents.keys())
+      if (!seen.has(key)) this.subagents.delete(key);
+    this.saved.clear();
+    try {
+      this.saveIndex(next);
+    } catch {
+      /* The list still works; the next restart reads the files again. */
+    }
     for (const key of this.cache.keys())
       if (!next.has(key)) this.cache.delete(key);
   }
@@ -773,6 +875,8 @@ export class SessionTranscripts {
       .immediate();
   }
   close() {
+    this.watcher?.close();
+    this.watcher = undefined;
     this.db.close();
   }
 }

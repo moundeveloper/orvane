@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { SharedEventSource } from "../sharedEvents";
 import {
   computed,
   nextTick,
@@ -265,7 +266,7 @@ const runStarts = new Map<string, number>();
 const now = ref(Date.now());
 let clock: ReturnType<typeof setInterval> | undefined;
 let dockSize: ResizeObserver | undefined;
-let stream: EventSource | undefined;
+let stream: SharedEventSource | undefined;
 let revision = 0;
 const tiles = ref<TilesState>({ root: leaf(HOST), focus: HOST, panes: {} });
 // Bumped when the host tells a pane to open something.
@@ -1567,7 +1568,7 @@ function syncStream() {
   const value = run.value;
   if (!value || !agentBusy(value) || stream) return;
   const ticket = revision;
-  const source = new EventSource(
+  const source = new SharedEventSource(
     `/__orvane/agents/run-events?id=${encodeURIComponent(value.id)}`,
   );
   stream = source;
@@ -1580,7 +1581,7 @@ function syncStream() {
     });
   };
   source.onerror = () => {
-    if (stream !== source || source.readyState !== EventSource.CLOSED) return;
+    if (stream !== source || source.readyState !== SharedEventSource.CLOSED) return;
     closeStream();
     const message =
       "The connection to this run closed. Reopen the session to check its transcript.";

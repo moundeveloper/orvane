@@ -5,6 +5,10 @@ import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createReadStream, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
+
+type ModelOption = { value: string; label: string };
+/** A model list: `models` once known; `refreshing` while a newer one loads. */
+type ModelCatalogue = { time: number; request: Promise<ModelOption[]>; models?: ModelOption[]; refreshing?: boolean };
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { z } from "zod";
 import { SessionTranscripts } from "./session-transcripts.ts";
@@ -116,6 +120,8 @@ type ProfileView = {
   sessions: number;
   mcp: boolean;
   auth: Pick<ClaudeAuth, "loggedIn" | "supported" | "email" | "plan" | "error" | "checkedAt"> | null;
+  /** The shown sign-in is the last one known; a fresh check is running. */
+  checking: boolean;
   usage: import("../src/agentSessions.ts").AgentUsage | null;
 };
 
@@ -137,11 +143,17 @@ export function agentSessionsApi(directory: string): Plugin {
     checking: Map<string, Promise<void>>;
     command: (provider: AgentProvider) => AgentCommand;
     /** Model lists per Codex and per Claude account. */
-    catalogues: Map<string, { time: number; request: Promise<{ value: string; label: string }[]> }>;
+    catalogues: Map<string, ModelCatalogue>;
     namespace: string;
     dir: string;
   };
   const services = new Map<string, Service>();
+  /** An account's model list no longer applies: drop it here and on disk. */
+  function forgetModels(service: Service, id: string) {
+    service.catalogues.delete(`claude:${id}`);
+    const db = new LocalDatabase(workspacePath(service.namespace).file);
+    try { db.saveAppData(`agent-models:claude:${id}`, null); } finally { db.close(); }
+  }
 
   let testing = false;
   const hostControllers = new Map<string, HostSettings>();
@@ -149,10 +161,29 @@ export function agentSessionsApi(directory: string): Plugin {
   /** An account's sign-in changed: its usage and model list no longer apply. */
   function recordAuth(service: Service, id: string, auth: ClaudeAuth) {
     const before = service.auth.get(id);
-    if (before && before.fingerprint !== auth.fingerprint) service.catalogues.delete(`claude:${id}`);
+    if (before && before.fingerprint !== auth.fingerprint) forgetModels(service, id);
     const saved = service.usage.claude(id);
     if (saved && saved.fingerprint !== auth.fingerprint) service.usage.dropClaude(id);
     service.auth.set(id, auth);
+    saveAuth(service, id, auth);
+  }
+  // The last sign-in check of each account, kept so Settings and the pickers
+  // show it at once after a restart while `claude auth status` (seconds per
+  // account) runs again. Runs still check sign-in themselves before starting.
+  function saveAuth(service: Service, id: string, auth: ClaudeAuth | null) {
+    const db = new LocalDatabase(workspacePath(service.namespace).file);
+    try { db.saveAppData(`agent-auth:${id}`, auth); } catch { /* Shown again after the next check. */ } finally { db.close(); }
+  }
+  function loadAuth(service: Service) {
+    const db = new LocalDatabase(workspacePath(service.namespace).file);
+    try {
+      for (const p of service.profiles.list()) {
+        const saved = db.appData(`agent-auth:${p.id}`) as ClaudeAuth | null | undefined;
+        if (saved && typeof saved.loggedIn === "boolean" && typeof saved.supported === "boolean" &&
+          typeof saved.checkedAt === "number" && typeof saved.fingerprint === "string")
+          service.auth.set(p.id, saved);
+      }
+    } catch { /* Checked fresh instead. */ } finally { db.close(); }
   }
   async function checkAuth(service: Service, id: string) {
     const pending = service.checking.get(id);
@@ -211,6 +242,7 @@ export function agentSessionsApi(directory: string): Plugin {
           signingIn: loginActive(service.namespace, p.id),
           sessions: (await service.claude.of(p.id).list().catch(() => [])).length,
           mcp: await hasMcp(resolved.claudeFile),
+          checking: service.checking.has(p.id),
           auth: auth
             ? {
                 loggedIn: auth.loggedIn,
@@ -355,6 +387,7 @@ export function agentSessionsApi(directory: string): Plugin {
             join(homedir(), "Orvane", "Surveying"),
       };
       services.set(namespace, service);
+      loadAuth(service);
     }
     return service;
   }
@@ -411,7 +444,11 @@ export function agentSessionsApi(directory: string): Plugin {
           .list()
           .filter((p) => !p.removedAt)
           .filter((p) => args.check === true || !service.auth.get(p.id) || Date.now() - service.auth.get(p.id)!.checkedAt > 60_000);
-        if (stale.length) await Promise.all(stale.map((p) => checkAuth(service, p.id)));
+        // A known (saved) status answers now and refreshes in the background;
+        // Check, or an account never checked, waits for the answer.
+        const wait = stale.filter((p) => args.check === true || !service.auth.get(p.id));
+        for (const p of stale) if (!wait.includes(p)) void checkAuth(service, p.id);
+        if (wait.length) await Promise.all(wait.map((p) => checkAuth(service, p.id)));
         return list();
       }
       case "claude-profile-check":
@@ -439,7 +476,8 @@ export function agentSessionsApi(directory: string): Plugin {
           schedules: schedules.usingProfile(target),
         });
         service.auth.delete(target);
-        service.catalogues.delete(`claude:${target}`);
+        saveAuth(service, target, null);
+        forgetModels(service, target);
         return list();
       }
       case "claude-profile-login": {
@@ -452,7 +490,7 @@ export function agentSessionsApi(directory: string): Plugin {
           throw Error(`${profile.name} has ${running} running chat${running === 1 ? "" : "s"}. Sign in again when ${running === 1 ? "it finishes" : "they finish"}.`);
         const ticket = issueLogin(namespace, target, profile.name, service.command("claude"), profile.env, service.dir, () => {
           // The CLI wrote (or didn't write) its sign-in: read it fresh.
-          service.catalogues.delete(`claude:${target}`);
+          forgetModels(service, target);
           void checkAuth(service, target);
         });
         return { ticket, name: profile.name };
@@ -634,17 +672,43 @@ export function agentSessionsApi(directory: string): Plugin {
               : [{ value: "test-codex", label: "Test Codex model" }],
           });
         const cacheKey = profile ? `claude:${profile.id}` : provider;
+        // Asking a CLI for its models takes seconds, so the last list (kept
+        // across restarts) answers at once while a stale one refreshes.
+        const savedKey = `agent-models:${cacheKey}`;
         let catalogue = service.catalogues.get(cacheKey);
-        if (!catalogue || Date.now() - catalogue.time > 60_000) {
-          catalogue = {
-            time: Date.now(),
-            request: Promise.resolve()
-              .then(() => (profile ? claudeModels({ ...profile.env }) : codexModels()))
-              .catch(() => []),
-          };
+        if (!catalogue) {
+          const db = new LocalDatabase(workspacePath(namespace).file);
+          try {
+            const saved = db.appData(savedKey) as { time?: unknown; models?: unknown; fingerprint?: unknown } | null | undefined;
+            const signIn = profile && service.auth.get(profile.id)?.fingerprint;
+            if (saved && typeof saved.time === "number" && Array.isArray(saved.models) && saved.models.length &&
+              (!signIn || saved.fingerprint === signIn))
+              catalogue = { time: 0, models: saved.models as ModelOption[], request: Promise.resolve(saved.models as ModelOption[]) };
+          } finally { db.close(); }
+        }
+        if (!catalogue || (Date.now() - catalogue.time > 60_000 && !catalogue.refreshing)) {
+          const previous = catalogue;
+          const request = Promise.resolve()
+            .then(() => (profile ? claudeModels({ ...profile.env }) : codexModels()))
+            .catch((): ModelOption[] => [])
+            .then((models) => {
+              if (!models.length) return previous?.models ?? [];
+              const db = new LocalDatabase(workspacePath(namespace).file);
+              const fingerprint = profile ? service.auth.get(profile.id)?.fingerprint : undefined;
+              try { db.saveAppData(savedKey, { time: Date.now(), models, ...(fingerprint ? { fingerprint } : {}) }); } finally { db.close(); }
+              return models;
+            });
+          const next: ModelCatalogue = previous?.models
+            ? { ...previous, refreshing: true }
+            : { time: Date.now(), request };
+          void request.then((models) => {
+            if (service.catalogues.get(cacheKey) === next)
+              service.catalogues.set(cacheKey, { time: Date.now(), models, request: Promise.resolve(models) });
+          });
+          catalogue = next;
           service.catalogues.set(cacheKey, catalogue);
         }
-        return reply(200, { models: await catalogue.request });
+        return reply(200, { models: catalogue.models ?? await catalogue.request });
       }
       if (op === "transcript-file") {
         const value = key.parse(args.key);

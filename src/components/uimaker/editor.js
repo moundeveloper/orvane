@@ -7,6 +7,7 @@
 //   and Space stays with the canvas (Space-drag pans the workspace);
 // - the open component/version is kept in the block value.
 import { nextTick, reactive } from 'vue';
+import { SharedEventSource } from '../../sharedEvents';
 import { ICONS } from './icons.js';
 import { renderOverlay, applyTweaks, measureFrame, forwardCanvasZoom, describe, rectOf, cssPath, noteName,
   ensureBoard, renderBoardSvg, renderBoardPins, boardBounds, drawEdge, toWorld, refH, CAP, sv } from './overlay.js';
@@ -1020,7 +1021,7 @@ export function mountEditor(model, root, { view = null, onView = () => {} } = {}
     }
   }
   function listen() {
-    events = new EventSource(API + 'events');
+    events = new SharedEventSource(API + 'events');
     events.onmessage = async m => {
       const d = JSON.parse(m.data);
       if (d.type !== 'fs' || !model.state) return;

@@ -54,14 +54,34 @@ for (const views of [1, 2]) {
         "orvane-host-agents-block",
         JSON.stringify({ active: "session-0" }),
       );
-      class ReplayStream {
-        onmessage?: (e: MessageEvent) => void;
+      // Run events arrive over the shared event socket (src/sharedEvents.ts):
+      // stand in for it, and replay each update as a stream message.
+      class ReplaySocket {
+        onopen?: () => void;
+        onmessage?: (e: { data: string }) => void;
+        onclose?: () => void;
         constructor() {
-          Object.assign(window, { replayStream: this });
+          setTimeout(() => this.onopen?.());
+        }
+        send(raw: string) {
+          const { op, id } = JSON.parse(raw);
+          if (op !== "open") return;
+          const deliver = (frame: object) => this.onmessage?.({ data: JSON.stringify({ id, ...frame }) });
+          deliver({ kind: "open" });
+          Object.assign(window, {
+            replayStream: {
+              onmessage: (e: MessageEvent) => deliver({ kind: "event", event: "message", data: e.data, lastEventId: "" }),
+            },
+          });
         }
         close() {}
       }
-      Object.assign(window, { EventSource: ReplayStream });
+      const RealSocket = window.WebSocket;
+      const Socket = function (url: string | URL, protocols?: string | string[]) {
+        return String(url).endsWith("/__orvane/events") ? new ReplaySocket() : new RealSocket(url, protocols);
+      } as unknown as typeof WebSocket;
+      Object.assign(Socket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3, prototype: RealSocket.prototype });
+      Object.assign(window, { WebSocket: Socket });
     });
     await page.goto("/host-agents.html", { waitUntil: "domcontentloaded" });
     if (views === 2)

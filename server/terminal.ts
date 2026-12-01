@@ -10,13 +10,13 @@
 import type { Plugin } from "vite";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
-import { execFile } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
-import * as pty from "node-pty";
+import { runInHost, spawnShell, type Shell } from "./pty-client.ts";
 import { claimLogin, LOGIN_PREFIX } from "./claude-login.ts";
 
 export interface TerminalProfile {
@@ -116,12 +116,9 @@ function local(req: IncomingMessage) {
 }
 
 // ---- Profiles ----
-const run = (file: string, args: string[], encoding: BufferEncoding = "utf8") =>
-  new Promise<string>((resolve) =>
-    execFile(file, args, { timeout: 4000, windowsHide: true, encoding: "buffer" }, (error, stdout) =>
-      resolve(error ? "" : stdout.toString(encoding)),
-    ),
-  );
+// Probes run in the pty helper: starting a process blocks whoever starts it.
+const run = async (file: string, args: string[], encoding: BufferEncoding = "utf8") =>
+  (await runInHost(file, args, 4000))?.toString(encoding) ?? "";
 const expand = (value: string) =>
   value.replace(/%([^%]+)%/g, (whole, name) => process.env[name] ?? process.env[name.toUpperCase()] ?? whole);
 const isFile = (path: string) => {
@@ -305,12 +302,32 @@ function unixProfiles() {
     list.push({ id: file, name: file.replace(/^.*\//, ""), kind: kindOf(file), file, args: ["-l"], source: "detected" });
   return list;
 }
+// The shells found last time (kept on disk across restarts) answer at once;
+// a list older than 30 s is detected again in the background.
 let cached: { at: number; profiles: TerminalProfile[] } | undefined;
+let detecting: Promise<TerminalProfile[]> | undefined;
+let savedProfiles: string | undefined;
+function detect() {
+  detecting ??= (async () => {
+    const profiles = process.platform === "win32" ? await windowsProfiles() : unixProfiles();
+    cached = { at: Date.now(), profiles };
+    if (savedProfiles && profiles.length)
+      writeFile(savedProfiles, JSON.stringify(profiles)).catch(() => {});
+    return profiles;
+  })().finally(() => {
+    detecting = undefined;
+  });
+  return detecting;
+}
 export async function terminalProfiles() {
-  if (cached && Date.now() - cached.at < 30_000) return cached.profiles;
-  const profiles = process.platform === "win32" ? await windowsProfiles() : unixProfiles();
-  cached = { at: Date.now(), profiles };
-  return profiles;
+  if (!cached && savedProfiles) {
+    const saved = await readFile(savedProfiles, "utf8").then((text) => JSON.parse(text), () => undefined);
+    if (Array.isArray(saved) && saved.length && saved.every((p) => p && typeof p.id === "string" && typeof p.file === "string"))
+      cached ??= { at: 0, profiles: saved };
+  }
+  if (!cached) return detect();
+  if (Date.now() - cached.at > 30_000) void detect();
+  return cached.profiles;
 }
 
 // ---- Sessions ----
@@ -318,7 +335,7 @@ interface Session {
   id: string;
   folder: string;
   profile: string;
-  proc: pty.IPty;
+  proc: Shell;
   /** `claude-login:<ticket>` for a Claude account sign-in; a pane may only
    * re-attach to a session that was opened for the same purpose. */
   purpose?: string;
@@ -331,6 +348,8 @@ interface Session {
   idle?: ReturnType<typeof setTimeout>;
 }
 const sessions = new Map<string, Session>();
+/** Terminals whose shell is starting in the pty host, by id. */
+const starting = new Map<string, Promise<unknown>>();
 const hostId = (session: Session) => createHash("sha256").update(session.id).digest("hex");
 
 /** The laptop may attach to a shared desktop terminal. Terminal creation and
@@ -431,6 +450,21 @@ function terminalOutput(pinToken: string, pin: (path: string) => void, cwd: (pat
 async function open(ws: WebSocket, message: Record<string, unknown>) {
   const id = message.id;
   if (!validId(id)) return;
+  // A second open while the shell starts attaches to it once it has started.
+  const pending = starting.get(id);
+  if (pending) {
+    await pending.catch(() => {});
+    return open(ws, message);
+  }
+  const start = openSession(ws, id, message);
+  starting.set(id, start);
+  try {
+    await start;
+  } finally {
+    if (starting.get(id) === start) starting.delete(id);
+  }
+}
+async function openSession(ws: WebSocket, id: string, message: Record<string, unknown>) {
   const cols = size(message.cols, 1000),
     rows = size(message.rows, 500);
   const existing = sessions.get(id);
@@ -457,10 +491,10 @@ async function open(ws: WebSocket, message: Record<string, unknown>) {
   } catch {
     cwd = homedir();
   }
-  let proc: pty.IPty;
+  let proc: Shell;
   const pinToken = randomBytes(16).toString("hex");
   try {
-    proc = pty.spawn(profile.file, shellArgs(profile), {
+    proc = await spawnShell(profile.file, shellArgs(profile), {
       name: "xterm-256color",
       cols,
       rows,
@@ -472,6 +506,8 @@ async function open(ws: WebSocket, message: Record<string, unknown>) {
   }
   const session: Session = { id, proc, folder: cwd, profile: profile.name, output: "", cursor: 0, clients: new Set([ws]) };
   sessions.set(id, session);
+  // The pane may have gone while the shell started: keep it for a re-attach.
+  if (ws.readyState !== ws.OPEN) release(session, ws);
   const readOutput = terminalOutput(pinToken, (path) => {
     if (session.inputClient) send(session.inputClient, { t: "pin", id, path });
   }, (path) => {
@@ -497,19 +533,20 @@ async function open(ws: WebSocket, message: Record<string, unknown>) {
 }
 /** A Claude account sign-in: exactly the executable and arguments the agents
  * API prepared for that account (no shell, no renderer-supplied env). */
-function openLogin(ws: WebSocket, id: string, purpose: string, cols: number, rows: number) {
+async function openLogin(ws: WebSocket, id: string, purpose: string, cols: number, rows: number) {
   const claim = claimLogin(purpose.slice(LOGIN_PREFIX.length));
   if (!claim) return send(ws, { t: "error", id, message: "This sign-in has ended. Start it again from Agent sessions → Settings." });
   const { launch } = claim;
-  let proc: pty.IPty;
+  let proc: Shell;
   try {
-    proc = pty.spawn(launch.file, launch.args, { name: "xterm-256color", cols, rows, cwd: launch.cwd, env: launch.env });
+    proc = await spawnShell(launch.file, launch.args, { name: "xterm-256color", cols, rows, cwd: launch.cwd, env: launch.env as Record<string, string> });
   } catch (error) {
     claim.ended(null);
     return send(ws, { t: "error", id, message: `Could not start Claude Code: ${error instanceof Error ? error.message : error}` });
   }
   const session: Session = { id, proc, purpose, folder: launch.cwd, profile: launch.name, cursor: 0, output: "", clients: new Set([ws]) };
   sessions.set(id, session);
+  if (ws.readyState !== ws.OPEN) release(session, ws);
   claim.started(() => end(session));
   proc.onData((data) => {
     session.cursor += data.length;
@@ -594,9 +631,14 @@ const profilesRoute = async (req: IncomingMessage, res: import("node:http").Serv
   // The shell paths stay on the server; the page needs names and kinds.
   res.end(JSON.stringify({ profiles: profiles.map(({ id, name, kind, source }) => ({ id, name, kind, source })) }));
 };
-export function terminalApi(): Plugin {
+/** dataDirectory keeps the detected shell list across restarts. */
+export function terminalApi(dataDirectory?: string): Plugin {
   return {
     name: "orvane-terminal",
+    // Tests never write into the data folder.
+    configResolved(config) {
+      savedProfiles = dataDirectory && config.mode !== "test-storage" ? join(dataDirectory, "terminal-profiles.json") : undefined;
+    },
     configureServer(server) {
       server.middlewares.use(profilesRoute);
       attach(server.httpServer as Server | null);

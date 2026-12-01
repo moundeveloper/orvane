@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { protectPrivateFolder, type CertificateService } from "./certificates.ts";
 
 // One scratch SuiteCloud (SDF) project per NetSuite account, kept in Orvane's
@@ -107,9 +108,15 @@ export const parseAuthIds = (output: string) =>
 export const sameAccount = (a: string, b: string) => a.toLowerCase().replaceAll("-", "_") === b.toLowerCase().replaceAll("-", "_");
 const accountFolder = (accountId: string) => accountId.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
 
-export function createSuiteCloudWorkspace(dataDirectory: string, run = runSuiteCloud) {
+/** saveAuths: keep the CLI's auth list on disk (default: for the real CLI
+ * only); sdkHome and path stand in for ~/.suitecloud-sdk and PATH in tests. */
+export function createSuiteCloudWorkspace(
+  dataDirectory: string,
+  run = runSuiteCloud,
+  options: { saveAuths?: boolean; sdkHome?: string; path?: string } = { saveAuths: run === runSuiteCloud },
+) {
   const root = join(dataDirectory, "suitecloud");
-  let cache: { at: number; auths: SuiteCloudAuth[]; cli: string | null } | undefined;
+  let cache: { at: number; auths: SuiteCloudAuth[]; cli: string | null; stamp?: string } | undefined;
   const projectPath = (accountId: string) => join(root, accountFolder(accountId));
   const settingsPath = (accountId: string) => join(root, `${accountFolder(accountId)}.json`);
   const connecting = new Set<string>();
@@ -136,19 +143,68 @@ export function createSuiteCloudWorkspace(dataDirectory: string, run = runSuiteC
       throw Error("The local SuiteCloud passkey is missing or invalid.");
     return { home, passkey };
   }
-  /** CLI version and every auth ID with its account (cached a minute; refresh after a new login). */
+  /** CLI version and every auth ID with its account. Asking the CLI takes
+   * seconds per call, and the answer only changes when the SDK's own files
+   * change, so it is kept (also across restarts) with a stamp of their
+   * names, sizes and times; their contents are never read. A new login
+   * refreshes it, and so does a day's age. */
+  const savedAuths = join(root, "auths-cache.json");
+  const sdkHome = options.sdkHome ?? join(homedir(), ".suitecloud-sdk");
+  /** Names, sizes and times of the SDK's files and of the `suitecloud`
+   * launcher on PATH: installs, upgrades, logins and removals change it. */
+  async function sdkStamp() {
+    const parts: string[] = [];
+    for (const folder of [sdkHome, join(sdkHome, "cli")]) {
+      const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+        if (!entry.isFile()) continue;
+        const info = await stat(join(folder, entry.name)).catch(() => undefined);
+        if (info) parts.push(`${folder === sdkHome ? "" : "cli/"}${entry.name}:${info.size}:${info.mtimeMs}`);
+      }
+    }
+    const names = process.platform === "win32" ? ["suitecloud.cmd", "suitecloud.ps1", "suitecloud.exe"] : ["suitecloud"];
+    let launcher = "none";
+    search: for (const folder of (options.path ?? process.env.PATH ?? "").split(delimiter))
+      for (const name of names) {
+        if (!folder) continue;
+        const info = await stat(join(folder, name)).catch(() => undefined);
+        if (info?.isFile()) {
+          launcher = `${join(folder, name)}:${info.size}:${info.mtimeMs}`;
+          break search;
+        }
+      }
+    parts.push(`launcher=${launcher}`);
+    return parts.join("|");
+  }
   async function auths(refresh = false) {
-    if (!refresh && cache && Date.now() - cache.at < 60_000) return cache;
+    const stamp = options.saveAuths ? await sdkStamp() : undefined;
+    if (!refresh) {
+      if (stamp === undefined) {
+        if (cache && Date.now() - cache.at < 60_000) return cache;
+      } else {
+        if (!cache) {
+          const saved = await readFile(savedAuths, "utf8").then((text) => JSON.parse(text), () => undefined);
+          if (saved && typeof saved.at === "number" && Array.isArray(saved.auths) && typeof saved.stamp === "string")
+            cache = saved;
+        }
+        if (cache && cache.stamp === stamp && Date.now() - cache.at < 86_400_000) return cache;
+      }
+    }
     await mkdir(root, { recursive: true });
     const version = await run(root, ["--version"], 60_000);
-    if (version.code !== 0) return (cache = { at: Date.now(), auths: [], cli: null });
+    // No CLI: remembered too, until the stamp changes (an install).
+    if (version.code !== 0) return (cache = { at: Date.now(), auths: [], cli: null, stamp });
     const list = await run(root, ["account:manageauth", "--list"], 60_000);
-    const found: SuiteCloudAuth[] = [];
-    for (const authId of parseAuthIds(list.output)) {
-      const info = parseAuthInfo((await run(root, ["account:manageauth", "--info", authId], 60_000)).output);
-      if (info) found.push(info);
-    }
-    return (cache = { at: Date.now(), auths: found, cli: version.output.split("\n").pop()?.trim() || "unknown" });
+    const found = (
+      await Promise.all(
+        parseAuthIds(list.output).map(async (authId) =>
+          parseAuthInfo((await run(root, ["account:manageauth", "--info", authId], 60_000)).output),
+        ),
+      )
+    ).filter((info): info is SuiteCloudAuth => !!info);
+    cache = { at: Date.now(), auths: found, cli: version.output.split("\n").pop()?.trim() || "unknown", stamp };
+    if (stamp !== undefined) await writeFile(savedAuths, JSON.stringify(cache)).catch(() => {});
+    return cache;
   }
   async function srcFolder(accountId: string) {
     const config = await readFile(join(projectPath(accountId), "suitecloud.config.js"), "utf8");
