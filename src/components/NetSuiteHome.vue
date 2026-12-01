@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import Icon from './Icon.vue';
-type AppId = 'scripts' | 'files' | 'query' | 'suitecloud' | 'memory';
+type AppId = 'scripts' | 'bundles' | 'files' | 'query' | 'suitecloud' | 'memory';
 type TrailItem = { app: AppId; environment: string; visitedAt: number };
 const props = withDefaults(defineProps<{ preferred: AppId[]; trail: TrailItem[]; environment: string; pinned?: { id: string; title: string }[]; compact?: boolean; hidden?: AppId[] }>(), { compact: false, hidden: () => [] });
 const emit = defineEmits<{ open: [AppId]; toggle: [AppId]; removeRecent: [AppId]; clearRecent: []; openDashboard: [string]; unpinDashboard: [string] }>();
 const search = ref('');
 const apps: { id: AppId; name: string; icon: string; description: string }[] = [
   { id: 'scripts', name: 'Scripts', icon: 'code', description: 'Scripts and deployments' },
+  { id: 'bundles', name: 'Bundles', icon: 'archive', description: 'Installed and created bundles, SDF projects' },
   { id: 'files', name: 'File Cabinet', icon: 'folder', description: 'Browse files and folders' },
   { id: 'query', name: 'SuiteQL', icon: 'list', description: 'Write and run queries' },
   { id: 'suitecloud', name: 'SuiteCloud', icon: 'box', description: 'Agent SDF workspace and task runs' },

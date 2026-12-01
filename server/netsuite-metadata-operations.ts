@@ -1,5 +1,9 @@
 import { z } from "zod";
 import { extractPdfText } from "./netsuite-pdf-text.ts";
+import { parseBundleContents, parseBundleList } from "../src/netsuiteBundles.ts";
+
+// The bundle CSV parsers live with the NetSuite app's Bundles view.
+export { parseBundleContents, parseBundleList, parseCsv } from "../src/netsuiteBundles.ts";
 
 // Read-only NetSuite helpers ported from Magic NetSuite. Each tool compiles to
 // fixed SELECTs or one of a few allowlisted page reads; callers never send SQL
@@ -172,80 +176,6 @@ export type MetadataRunner = {
 
 const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
 const contains = (column: string, value: string) => `INSTR(LOWER(${column}), LOWER(${literal(value)})) > 0`;
-
-/** RFC 4180 CSV, including quoted commas, quotes and newlines. */
-export function parseCsv(text: string) {
-  const rows: string[][] = [];
-  let row: string[] = [],
-    field = "",
-    quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (quoted) {
-      if (char === '"' && text[i + 1] === '"') (field += '"'), i++;
-      else if (char === '"') quoted = false;
-      else field += char;
-    } else if (char === '"') quoted = true;
-    else if (char === ",") row.push(field), (field = "");
-    else if (char === "\n" || char === "\r") {
-      if (char === "\r" && text[i + 1] === "\n") i++;
-      row.push(field);
-      if (row.some((value) => value.trim() !== "")) rows.push(row.map((value) => value.trim()));
-      (row = []), (field = "");
-    } else field += char;
-  }
-  row.push(field);
-  if (row.some((value) => value.trim() !== "")) rows.push(row.map((value) => value.trim()));
-  return rows;
-}
-
-const BUNDLE_FIELDS: Record<string, string> = {
-  Name: "name",
-  "Bundle ID": "bundleId",
-  Version: "version",
-  "App ID": "appId",
-  Abstract: "abstract",
-  "Created By": "createdBy",
-  "Created On": "createdOn",
-  "Last Update": "lastUpdate",
-};
-export function parseBundleList(csv: string, type: "installed" | "created") {
-  const rows = parseCsv(csv);
-  // NetSuite puts a title line above the header row.
-  const header = rows.findIndex((row) => row.includes("Bundle ID"));
-  if (header < 0) return [];
-  const headers = rows[header]!;
-  return rows
-    .slice(header + 1)
-    .map((values) => {
-      const bundle: Record<string, string> = { type };
-      headers.forEach((name, index) => {
-        if (BUNDLE_FIELDS[name]) bundle[BUNDLE_FIELDS[name]] = values[index] ?? "";
-      });
-      return bundle;
-    })
-    .filter((bundle) => bundle.bundleId);
-}
-export function parseBundleContents(csv: string) {
-  const rows = parseCsv(csv).slice(1);
-  const marker = (row?: string[]) => Boolean(row?.[0]) && !row?.[1] && !row?.[2] && !row?.[3];
-  let category = "",
-    subCategory = "";
-  const components = [];
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i]!;
-    if (marker(row)) {
-      // A marker followed by data names a subcategory; one followed by another marker, a category.
-      if (rows[i + 1] && !marker(rows[i + 1])) subCategory = row[0]!;
-      else (category = row[0]!), (subCategory = "");
-      continue;
-    }
-    const [name, id = "", referencedBy = "", locked = ""] = row;
-    if (!name) continue;
-    components.push({ name, id, referencedBy, isLocked: Boolean(locked), category, subCategory });
-  }
-  return components;
-}
 
 const TRANSACTION_TYPES: Record<string, string> = {
   salesorder: "SalesOrd",

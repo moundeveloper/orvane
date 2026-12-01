@@ -139,7 +139,11 @@ export function readZip(buffer: Buffer) {
 export async function unzip(path: string, target: string) {
   const info = await stat(path);
   if (info.size > TOTAL_LIMIT) throw new Error("The archive is too large to extract here (limit 2 GB).");
-  const entries = readZip(await readFile(path));
+  return unzipBuffer(await readFile(path), target);
+}
+/** Extracts zip bytes into a new folder (NetSuite Bundles: Extract to folder). */
+export async function unzipBuffer(buffer: Buffer, target: string) {
+  const entries = readZip(buffer);
   await mkdir(target);
   const root = resolve(target);
   let files = 0;

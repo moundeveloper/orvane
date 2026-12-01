@@ -3,7 +3,7 @@ import { ipcMain, webContents } from "electron";
 // Only the Orvane window can address its own browser guests. No arbitrary page
 // JavaScript or credentials are exposed through this bridge.
 
-const WRITES = ["save-file", "create-folder", "upload-file", "rename-item", "move-items", "delete-items", "run-script", "run-task", "set-deployment-status", "save-deployment-parameters", "clear-script-logs"];
+const WRITES = ["bundle-sdf-convert", "save-file", "create-folder", "upload-file", "rename-item", "move-items", "delete-items", "run-script", "run-task", "set-deployment-status", "save-deployment-parameters", "clear-script-logs"];
 /** Whether the page still has a NetSuite session: signed out, NetSuite
  * redirects its home page to the login page. Unknown counts as signed in. */
 async function signedIn(contents) {
@@ -130,6 +130,12 @@ export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
         "clear-script-logs",
         "suitelet-url",
         "record-deployments",
+        // Bundles view (port of Magic NetSuite's bundle pages).
+        "bundle-sdf-status",
+        "bundle-sdf-convert",
+        "bundle-sdf-file",
+        "bundle-sdf-archive",
+        "bundle-lookup",
       ].includes(operation)
     )
       throw Error("Unknown NetSuite operation.");
@@ -140,10 +146,17 @@ export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
     if (operation === "bundles" && !["I", "S"].includes(options.bundleType))
       throw Error("Choose installed or created bundles.");
     if (
-      operation === "bundle-contents" &&
+      ["bundle-contents", "bundle-sdf-status", "bundle-sdf-convert", "bundle-sdf-file", "bundle-sdf-archive"].includes(operation) &&
       (!Number.isSafeInteger(options.bundleId) || options.bundleId <= 0)
     )
       throw Error("Choose a bundle ID.");
+    if (
+      operation === "bundle-lookup" &&
+      (!Array.isArray(options.objectIds) ||
+        options.objectIds.length > 1000 ||
+        !options.objectIds.every((id) => typeof id === "string" && /^[a-z0-9_]{1,100}$/i.test(id)))
+    )
+      throw Error("Choose up to 1,000 script IDs.");
     if (
       operation === "catalog-table" &&
       (typeof options.table !== "string" ||
@@ -343,6 +356,7 @@ export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
         offset,
         bundleType: options.bundleType,
         bundleId: options.bundleId,
+        objectIds: options.objectIds,
         from: options.from,
         to: options.to,
         levels: options.levels,
@@ -419,6 +433,32 @@ export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
         if (csv.length > 900000) throw Error('The bundle export is larger than 900 KB.');
         if (csv.trimStart().startsWith('<')) throw Error('NetSuite returned a page instead of the bundle CSV export. Check that this role can view bundles.');
         return { csv };
+      }
+      // Bundles view: the bundle details page and its Convert to SDF Project
+      // button (id converttoacp; NetSuite disables it while a conversion runs).
+      const account = location.hostname.split('.')[0];
+      const bundleDetails = () => {
+        const url = new URL('/app/bundler/bundledetails.nl', location.origin);
+        url.searchParams.set('selectedtab', 'tab');
+        url.searchParams.set('id', String(input.options.bundleId));
+        url.searchParams.set('sourcecompanyid', account.replace(/-/g, '_').toUpperCase());
+        url.searchParams.set('domain', /-sb\\d*$/i.test(account) ? 'SANDBOX' : 'PRODUCTION');
+        url.searchParams.set('loadsuiteappdata', 'T');
+        url.searchParams.set('whence', '');
+        return url.href;
+      };
+      if (input.operation === 'bundle-sdf-status') {
+        const html = await (await fetchChecked(bundleDetails(), 'the bundle details')).text();
+        const tag = (html.match(/<button\\b[^>]*>/gi) || []).find(t => /\\bid\\s*=\\s*(["'])converttoacp\\1/i.test(t));
+        const disabled = tag ? /\\sdisabled(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>]+))?(?=\\s|>)/i.test(tag) : false;
+        return { buttonFound: Boolean(tag), disabled, canConvert: Boolean(tag) && !disabled, inProgress: Boolean(tag) && disabled };
+      }
+      if (input.operation === 'bundle-sdf-convert') {
+        const url = new URL('/app/suiteapp/bundlesuiteappconvert/convert.nl', location.origin);
+        url.searchParams.set('bundleid', String(input.options.bundleId));
+        const response = await fetch(url.href, { credentials: 'same-origin', cache: 'no-store', referrer: bundleDetails(), referrerPolicy: 'strict-origin-when-cross-origin' });
+        if (!response.ok) throw Error('Could not start the SDF conversion: HTTP ' + response.status);
+        return { bundleId: input.options.bundleId, started: true };
       }
       const requireN = () => new Promise(resolve => {
         if (typeof window.require !== 'function') return resolve(null);
@@ -556,6 +596,50 @@ export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
         if (!input.options.recordType)
           return { recordTypes: await run("SELECT sd.recordtype AS recordtype, COUNT(*) AS deployments FROM scriptdeployment sd WHERE sd.recordtype IS NOT NULL GROUP BY sd.recordtype ORDER BY sd.recordtype") };
         return { rows: await run('SELECT s.id, s.name, s.scriptid, s.scripttype, sd.primarykey, sd.scriptid AS deployment, sd.isdeployed, sd.status, sd.loglevel, sd.recordtype FROM scriptdeployment sd JOIN script s ON s.id = sd.script WHERE UPPER(sd.recordtype) = UPPER(?) ORDER BY s.name, sd.scriptid', [input.options.recordType]) };
+      }
+      if (input.operation === 'bundle-sdf-file' || input.operation === 'bundle-sdf-archive') {
+        // NetSuite writes the result to SuiteBundles/SDF_Conversions/sdf_conversion_<id>.zip;
+        // lastmodified keeps the time (the File Cabinet list shows only the date).
+        const fileName = 'sdf_conversion_' + input.options.bundleId + '.zip';
+        const [file] = await run("SELECT f.id, f.url, f.filesize, TO_CHAR(f.lastmodifieddate, 'YYYY-MM-DD HH24:MI:SS') AS lastmodified FROM file f JOIN MediaItemFolder conversions ON f.folder = conversions.id JOIN MediaItemFolder suitebundles ON conversions.parent = suitebundles.id WHERE f.name = ? AND conversions.name = 'SDF_Conversions' AND suitebundles.name = 'SuiteBundles'", [fileName]);
+        const state = { exists: Boolean(file), fileId: file ? Number(file.id) : null, fileName, fileSize: file?.filesize != null ? Number(file.filesize) : null, lastModified: file ? String(file.lastmodified) : null };
+        if (input.operation === 'bundle-sdf-file') return state;
+        if (!file?.url) throw Error('No ' + fileName + ' in SuiteBundles/SDF_Conversions. Convert the bundle to SDF first.');
+        const url = new URL(file.url, location.origin);
+        if (url.origin !== location.origin) throw Error('File URL is outside the selected NetSuite account.');
+        const bytes = new Uint8Array(await (await fetchChecked(url.href, 'the SDF archive')).arrayBuffer());
+        if (bytes.length > 40000000) throw Error('The SDF archive is ' + bytes.length + ' bytes; Orvane opens archives up to 40 MB.');
+        if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw Error('NetSuite did not return a ZIP file for ' + fileName + '.');
+        let raw = ''; for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        return { ...state, base64: btoa(raw) };
+      }
+      if (input.operation === 'bundle-lookup') {
+        // Which bundle components exist in this account, by script ID. IDs in
+        // tables this role cannot read come back unchecked, not missing.
+        const tables = [
+          [/^customscript_?/i, 'script', 'id, scriptid'],
+          [/^customdeploy_?/i, 'scriptdeployment', 'primarykey AS id, scriptid'],
+          [/^customrecord_?/i, 'customrecordtype', 'internalid AS id, scriptid'],
+          [/^(custbody|custcol|custentity|custitem|custevent|custitemnumber)_?/i, 'customfield', 'scriptid'],
+          [/^custrecord_?/i, 'customrecordcustomfield', 'scriptid'],
+          [/^customlist_?/i, 'customlist', 'internalid AS id, scriptid'],
+          [/^customworkflow_?/i, 'workflow', 'id, scriptid'],
+          [/^customsearch_?/i, 'savedsearch', 'id, scriptid'],
+          [/^customrole_?/i, 'role', 'id, scriptid'],
+        ];
+        const found = {}, unchecked = [];
+        for (const [, table, columns] of tables) {
+          const ids = input.options.objectIds.filter(id => tables.find(([pattern]) => pattern.test(id))?.[1] === table);
+          for (let i = 0; i < ids.length; i += 200) {
+            const chunk = ids.slice(i, i + 200);
+            try {
+              const rows = await run('SELECT ' + columns + ' FROM ' + table + ' WHERE UPPER(scriptid) IN (' + chunk.map(() => '?').join(', ') + ')', chunk.map(id => id.toUpperCase()));
+              for (const row of rows) found[String(row.scriptid).toLowerCase()] = { table, id: row.id ?? null };
+            } catch { unchecked.push(...chunk); }
+          }
+        }
+        const known = new Set(tables.map(([, table]) => table));
+        return { found, unchecked: [...unchecked, ...input.options.objectIds.filter(id => !tables.some(([pattern]) => pattern.test(id)))], tables: [...known] };
       }
       if (input.operation === 'run-script') {
         // Like Magic NetSuite's quick script: N modules unpacked, async body. Adds captured logs with levels,

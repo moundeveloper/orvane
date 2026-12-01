@@ -557,7 +557,7 @@ void nextTick(() => root.value?.focus({ preventScroll: true }));
               <button type="button" role="option" class="ft-step" :aria-selected="currentStep?.step === s.step" :class="{ bad: !s.ok }" @click="time = s.atMs">
                 <Icon :name="s.ok ? 'check' : 'close'" :size="12" />
                 <span class="ft-act">{{ s.action }}</span>
-                <span class="ft-label">{{ s.label.replace(new RegExp(`^${s.action}\\s*`), "") }}</span>
+                <span class="ft-label">{{ (s.label ?? "").replace(new RegExp(`^${s.action}\\s*`), "") }}</span>
                 <span class="ft-num">{{ clock(s.atMs) }}</span>
               </button>
               <div v-if="!s.ok && flow?.failed" class="ft-detail">

@@ -5,6 +5,7 @@ import NetSuiteDashboard from "./NetSuiteDashboard.vue";
 import NetSuiteHome from "./NetSuiteHome.vue";
 import NetSuiteFileCabinet from "./NetSuiteFileCabinet.vue";
 import NetSuiteScripts from "./NetSuiteScripts.vue";
+import NetSuiteBundles from "./NetSuiteBundles.vue";
 import NetSuiteQuery, { type QueryFile } from "./NetSuiteQuery.vue";
 import NetSuiteSuiteCloud from "./NetSuiteSuiteCloud.vue";
 import NetSuiteMemory from "./NetSuiteMemory.vue";
@@ -36,7 +37,7 @@ function environmentLabel(tab: Tab) {
   return `${tab.name} (${host.split(".")[0]!.replace(/-/g, "_").toUpperCase()})`;
 }
 type Row = Record<string, unknown>;
-type AppId = "scripts" | "files" | "query" | "suitecloud" | "memory";
+type AppId = "scripts" | "bundles" | "files" | "query" | "suitecloud" | "memory";
 type TrailItem = { app: AppId; environment: string; visitedAt: number };
 type ViewKind = "home" | "dashboard" | AppId;
 type ViewTab = {
@@ -49,6 +50,7 @@ type ViewTab = {
 };
 const validApp = (value: unknown): value is AppId =>
   value === "scripts" ||
+  value === "bundles" ||
   value === "files" ||
   value === "query" ||
   value === "suitecloud" ||
@@ -102,6 +104,7 @@ const VIEW_LABELS: Record<ViewKind, [string, string]> = {
   home: ["Home", "app"],
   dashboard: ["Dashboards", "layers"],
   scripts: ["Scripts", "code"],
+  bundles: ["Bundles", "archive"],
   files: ["File Cabinet", "folder"],
   query: ["SuiteQL", "search"],
   suitecloud: ["SuiteCloud", "box"],
@@ -438,6 +441,26 @@ async function fileRequest(operation: string, args: Row = {}): Promise<Row> {
     throw Error(message(e));
   }
 }
+// Bundles view: reads in the selected environment (no shared-read cache, so
+// a refresh always asks NetSuite) and the compare's reads in another one.
+async function bundleRequest(operation: string, args: Row = {}): Promise<Row> {
+  return bundleRequestFor(selected.value, operation, args);
+}
+async function bundleRequestFor(environment: string, operation: string, args: Row = {}): Promise<Row> {
+  if (!api || !environment) throw Error("Choose an environment.");
+  try {
+    const answer = await api.run(environment, operation, args);
+    if (operation === "bundle-sdf-convert") invalidateReads(`netsuite:${environment}:`);
+    return answer;
+  } catch (e) {
+    throw Error(message(e));
+  }
+}
+const otherEnvironments = computed(() =>
+  tabs.value
+    .filter((t) => t.id !== selected.value && t.status === "ready")
+    .map((t) => ({ value: t.id, label: environmentLabel(t) })),
+);
 // The CLI is enough to open SuiteCloud and connect the account.
 const suiteCloudReady = ref(false);
 watch(
@@ -591,7 +614,7 @@ onBeforeUnmount(() => {
           </p>
           <KeepAlive
             v-else
-            :include="['NetSuiteScripts', 'NetSuiteQuery']"
+            :include="['NetSuiteScripts', 'NetSuiteBundles', 'NetSuiteQuery']"
           >
             <NetSuiteDashboard
               v-if="tab.view === 'dashboard'"
@@ -623,6 +646,15 @@ onBeforeUnmount(() => {
               :initial-script="tab.script"
               @edit-file="editScriptFile"
               @opened-initial="tab.script = undefined"
+            />
+            <NetSuiteBundles
+              v-else-if="tab.view === 'bundles'"
+              :block="block"
+              :environment="selected"
+              :environments="otherEnvironments"
+              :request="bundleRequest"
+              :request-for="bundleRequestFor"
+              @open-script="openScript"
             />
             <NetSuiteQuery
               v-else-if="tab.view === 'query'"

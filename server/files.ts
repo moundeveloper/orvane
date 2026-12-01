@@ -19,7 +19,7 @@ import { homedir, platform } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { readSheet } from "./sheets.ts";
 import { createImageStore } from "./images.ts";
-import { unzip, zip } from "./archive.ts";
+import { unzip, unzipBuffer, zip } from "./archive.ts";
 import { compareFolders, copyComparedFile, diffComparedFile } from "./folderCompare.ts";
 import { importPlaywrightReport, runPlaywright } from "./playwrightResults.ts";
 
@@ -549,6 +549,15 @@ export function createFilesService(directory: string) {
     unzip: async (a) => {
       const path = absolute(a.path);
       return unzip(path, await unique(dirname(path), parse(path).name));
+    },
+    // NetSuite Bundles: an SDF project (zip bytes from the renderer) into a new folder.
+    "unzip-data": async (a) => {
+      const destination = absolute(a.destination, "destination");
+      if (!(await stat(destination)).isDirectory()) throw new Error("Choose a folder to extract into.");
+      const name = String(a.name ?? "").trim();
+      if (!name || name.length > 120 || /[\\/:*?"<>|]/.test(name)) throw new Error("Invalid folder name.");
+      if (typeof a.base64 !== "string" || !a.base64) throw new Error("No archive to extract.");
+      return unzipBuffer(Buffer.from(a.base64, "base64"), await unique(destination, name));
     },
     "git-status": async (a) => {
       const folder = absolute(a.path);

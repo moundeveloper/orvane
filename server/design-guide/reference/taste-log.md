@@ -141,3 +141,7 @@ Quotes are the owner's own words (typos kept out). Newest last. Add to this file
 
 - Called the old new-chat folder field "dogwater": a raw path field plus Browse, and a "Use this folder" button at the bottom of the list, is not a comfortable way to pick a folder.
 - Picked "Start cards + Pinned popover" (UI Maker `project-folder-picker` r1) over "Two panes": a new chat shows the pinned projects as cards (Git workspaces plus folders pinned from the browser), Alt+1-9 picks one; "Other folder" (Alt+O) opens a popover with pinned rows on top, a clickable path, and folders you pick straight from the row (Enter), → to go inside. Wanted in Agent sessions and the AI launcher alike.
+
+## NetSuite Bundles (01.12.2026)
+
+- Rejected the environment chip (account ID, e.g. `1964539`) in the Bundles toolbar and breadcrumb: the NetSuite app's environment selector already shows which environment you are on, so repeating it inside a view is noise.
