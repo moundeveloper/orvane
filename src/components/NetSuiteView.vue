@@ -28,7 +28,13 @@ import { netSuiteCanvas, querySource } from "../netsuiteCanvas";
 
 const props = defineProps<{ block: Block }>();
 const canvas = inject(netSuiteCanvas);
-type Tab = { id: string; label: string; status: string; count: number };
+type Tab = { id: string; label: string; status: string; count: number; origin?: string; name?: string };
+/** "Name (4027610_SB1)" like the Browser's environment menu; the address until the name is known. */
+function environmentLabel(tab: Tab) {
+  if (!tab.name) return tab.label;
+  const host = (() => { try { return new URL(tab.origin || tab.id).hostname; } catch { return tab.label; } })();
+  return `${tab.name} (${host.split(".")[0]!.replace(/-/g, "_").toUpperCase()})`;
+}
 type Row = Record<string, unknown>;
 type AppId = "scripts" | "files" | "query" | "suitecloud" | "memory";
 type TrailItem = { app: AppId; environment: string; visitedAt: number };
@@ -343,7 +349,7 @@ const options = computed(() => [
       ? "Choose an environment"
       : "No NetSuite environments",
   },
-  ...tabs.value.map((t) => ({ value: t.id, label: t.label })),
+  ...tabs.value.map((t) => ({ value: t.id, label: environmentLabel(t) })),
 ]);
 async function refreshTabs() {
   if (!api) return;

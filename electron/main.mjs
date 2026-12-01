@@ -296,7 +296,11 @@ function secure() {
   });
   app.on("will-quit", () => aurora.stop());
   const sessions = createNetSuiteSessionTracker();
-  const netSuiteService = setupNetSuite(isOrvane, sites, processing, { sessionEpoch: sessions.current });
+  const netSuiteService = setupNetSuite(isOrvane, sites, processing, {
+    sessionEpoch: sessions.current,
+    // Account names for the NetSuite app's environment list (same lookup as the Browser menu).
+    accountEnvironments: (origin) => browserEnvironments(sites, `${origin}/app/center/card.nl`),
+  });
 
   // Saved logins: offered on sign-in forms, saved after a sign-in works.
   const trackPasswords = setupPasswords({

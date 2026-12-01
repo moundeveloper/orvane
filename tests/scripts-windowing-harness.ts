@@ -31,12 +31,53 @@ export function mountScriptsFixture(
     scriptid: `customscript_fixture_${i}`,
     scripttype: i % 2 ? "Scheduled" : "UserEvent",
   }));
+  let heldScripts: Promise<void> | undefined;
+  let releaseScripts: (() => void) | undefined;
   let held: Promise<void> | undefined;
   let releaseHeld: (() => void) | undefined;
   let rejectHeld: ((reason: Error) => void) | undefined;
   const request = async (op: string, args: Record<string, any> = {}) => {
     calls.push({ op, args });
-    if (op === "scripts") return { rows };
+    if (op === "scripts") {
+      if (args.page === undefined) return { rows };
+      // Emulates the paged operation in electron/netsuite.mjs.
+      const pending = heldScripts;
+      heldScripts = undefined;
+      if (pending) await pending;
+      const needle = String(args.search ?? "").toLowerCase();
+      const matching = rows.filter(
+        (r) =>
+          (!args.ids || args.ids.includes(r.id)) &&
+          (!needle ||
+            [r.name, r.scriptid, r.scriptfile, r.owner, r.id].some((v) =>
+              String(v).toLowerCase().includes(needle),
+            )),
+      );
+      const counts = new Map<string, number>();
+      for (const r of matching)
+        counts.set(r.scripttype, (counts.get(r.scripttype) ?? 0) + 1);
+      const key = String(args.order ?? "name") as keyof (typeof rows)[0];
+      const list = matching
+        .filter((r) => !args.types?.length || args.types.includes(r.scripttype))
+        .sort(
+          (a, b) =>
+            String(a[key]).localeCompare(String(b[key])) *
+            (args.descending ? -1 : 1),
+        );
+      const pages = Math.ceil(list.length / 50);
+      const page = Math.min(args.page, Math.max(0, pages - 1));
+      return {
+        rows: list.slice(page * 50, page * 50 + 50),
+        total: list.length,
+        page,
+        pageSize: 50,
+        accountTotal: rows.length,
+        typeCounts: [...counts].map(([scripttype, count]) => ({
+          scripttype,
+          count,
+        })),
+      };
+    }
     if (op === "deployments") {
       const pending = held;
       held = undefined;
@@ -110,6 +151,12 @@ export function mountScriptsFixture(
         releaseHeld = resolve;
         rejectHeld = reject;
       });
+    },
+    holdScripts() {
+      heldScripts = new Promise<void>((resolve) => (releaseScripts = resolve));
+    },
+    releaseScripts() {
+      releaseScripts?.();
     },
     releaseDeployments() {
       releaseHeld?.();

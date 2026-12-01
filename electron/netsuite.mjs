@@ -16,6 +16,8 @@ async function signedIn(contents) {
 }
 export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
   const queues = new Map();
+  // Latest Scripts view page request per host and environment (see run()).
+  const latestScriptsPage = new Map();
   const refreshedEpochs = new Map();
   const allowed = (event) =>
     !event.sender.isDestroyed() && isOrvane(event.sender.getURL());
@@ -46,9 +48,38 @@ export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
       drain();
     });
   }
+  // Account names for the NetSuite app's environment list, read like the
+  // Browser's environment menu (role selector), cached per environment.
+  const names = new Map(), lookups = new Map(), failedAt = new Map();
+  function lookUpName(origin) {
+    if (!lifecycle.accountEnvironments || names.has(origin) || lookups.has(origin) ||
+        Date.now() - (failedAt.get(origin) ?? 0) < 60000) return lookups.get(origin);
+    const lookup = Promise.resolve()
+      .then(() => lifecycle.accountEnvironments(origin))
+      .then((list) => {
+        // One account's role selector names its sandboxes and other accounts too.
+        for (const entry of list) if (entry.name && !names.has(entry.origin)) names.set(entry.origin, entry.name);
+        if (!names.has(origin)) names.set(origin, "");
+      })
+      .catch(() => failedAt.set(origin, Date.now()))
+      .finally(() => lookups.delete(origin));
+    lookups.set(origin, lookup);
+    return lookup;
+  }
   ipcMain.handle("orvane:netsuite-tabs", async (event) => {
     if (!allowed(event)) throw Error("Unauthorized request.");
-    return processing.environments(event.sender);
+    const list = await processing.environments(event.sender);
+    const pending = list.filter((e) => e.status === "ready").map((e) => lookUpName(e.origin)).filter(Boolean);
+    // Wait briefly for a first lookup; a slower one shows on the next refresh.
+    if (pending.length) {
+      let waited = false;
+      void Promise.allSettled(pending).then(() => {
+        if (waited && !event.sender.isDestroyed()) event.sender.send("orvane:processing-changed");
+      });
+      await Promise.race([Promise.allSettled(pending), new Promise((r) => setTimeout(r, 2500))]);
+      waited = true;
+    }
+    return list.map((e) => (names.get(e.origin) ? { ...e, name: names.get(e.origin) } : e));
   });
   ipcMain.handle("orvane:netsuite-open-record", (event, origin, kind, id) => {
     if (!allowed(event)) throw Error("Unauthorized request.");
@@ -119,6 +150,25 @@ export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
         !/^[a-z][a-z0-9_]{0,199}$/i.test(options.table))
     )
       throw Error("Invalid table name.");
+    // Scripts view paging: search, type chips, sort and "On record" run in
+    // NetSuite. Without `page` the operation returns the whole list as before.
+    if (
+      operation === "scripts" &&
+      options.page !== undefined &&
+      (!Number.isSafeInteger(options.page) ||
+        options.page < 0 ||
+        (options.search !== undefined && (typeof options.search !== "string" || options.search.length > 160)) ||
+        (options.types !== undefined &&
+          (!Array.isArray(options.types) || options.types.length > 30 ||
+            !options.types.every((t) => typeof t === "string" && /^[A-Z_]{1,40}$/i.test(t)))) ||
+        (options.ids !== undefined &&
+          (!Array.isArray(options.ids) || options.ids.length > 5000 ||
+            !options.ids.every((n) => Number.isSafeInteger(n) && n > 0))) ||
+        (options.order !== undefined &&
+          !["name", "scripttype", "scriptid", "scriptfile", "owner", "deployments"].includes(options.order)) ||
+        (options.descending !== undefined && typeof options.descending !== "boolean"))
+    )
+      throw Error("Invalid scripts page request.");
     if (operation === "log-search") {
       const ids = (value) =>
         Array.isArray(value) &&
@@ -304,6 +354,12 @@ export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
         status: options.status,
         values: options.values,
         recordType: options.recordType,
+        // Scripts view paging (validated above).
+        page: options.page,
+        types: options.types,
+        ids: options.ids,
+        order: options.order,
+        descending: options.descending,
       },
       origin: id,
     }).replace(/</g, "\\u003c");
@@ -812,6 +868,57 @@ export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
         ]);
         return { folders, files, path };
       }
+      if (input.operation === 'scripts' && input.options.page !== undefined) {
+        // One page of the Scripts view: search, type chips, "On record" and sort run here over the whole account.
+        const o = input.options, pageSize = 50;
+        const from = ' FROM script LEFT JOIN entity ON script.owner = entity.id LEFT JOIN file ON file.id = script.scriptfile';
+        const where = [], params = [];
+        const term = String(o.search || '').trim().toLowerCase();
+        if (term) {
+          const like = '%' + term.replace(/[!%_]/g, '!$&') + '%';
+          const fields = ['script.name', 'script.scriptid', 'file.name', 'entity.entityid', 'TO_CHAR(script.id)'];
+          where.push('(' + fields.map(c => 'LOWER(' + c + ") LIKE ? ESCAPE '!'").join(' OR ') + ')');
+          for (const _ of fields) params.push(like);
+        }
+        if (Array.isArray(o.ids)) {
+          const chunks = [];
+          for (let i = 0; i < o.ids.length; i += 900) chunks.push(o.ids.slice(i, i + 900));
+          where.push(chunks.length ? '(' + chunks.map(c => 'script.id IN (' + c.map(() => '?').join(',') + ')').join(' OR ') + ')' : '1 = 0');
+          for (const c of chunks) params.push(...c);
+        }
+        // Type chip counts cover every match, whatever chips are pressed.
+        const typeWhere = where.slice(), typeParams = params.slice();
+        if (o.types?.length) {
+          where.push('UPPER(script.scripttype) IN (' + o.types.map(() => '?').join(',') + ')');
+          params.push(...o.types.map(t => t.toUpperCase()));
+        }
+        const clause = list => list.length ? ' WHERE ' + list.join(' AND ') : '';
+        const columns = { name: 'LOWER(script.name)', scripttype: 'script.scripttype', scriptid: 'LOWER(script.scriptid)', scriptfile: 'LOWER(file.name)', owner: 'LOWER(entity.entityid)', deployments: 'NVL(dc.deployments, 0)' };
+        const key = columns[o.order] ? o.order : 'name', dir = o.descending ? ' DESC' : ' ASC';
+        // One round trip: the page (Oracle ROWNUM window, deployment counts joined in),
+        // the type counts (their sum is the number of matches) and the account total run together.
+        const sql = 'SELECT * FROM (SELECT x.*, ROWNUM AS rn FROM (SELECT script.scriptid, script.id, script.name, script.scripttype, entity.entityid AS owner, file.name AS scriptfile, file.id AS fileid, NVL(dc.deployments, 0) AS deployments, NVL(dc.deployed, 0) AS deployed'
+          + from + " LEFT JOIN (SELECT script, COUNT(*) AS deployments, SUM(CASE WHEN isdeployed = 'T' THEN 1 ELSE 0 END) AS deployed FROM scriptdeployment GROUP BY script) dc ON dc.script = script.id"
+          + clause(where) + ' ORDER BY ' + columns[key] + dir + ', script.id' + dir + ') x WHERE ROWNUM <= ?) WHERE rn > ? ORDER BY rn';
+        const pageRows = page => run(sql, [...params, (page + 1) * pageSize, page * pageSize]);
+        const [first, all, types] = await Promise.all([
+          pageRows(o.page),
+          run('SELECT COUNT(*) AS n FROM script'),
+          run('SELECT script.scripttype, COUNT(*) AS n' + from + clause(typeWhere) + ' GROUP BY script.scripttype', typeParams)
+        ]);
+        const typeCounts = types.filter(t => t.scripttype).map(t => ({ scripttype: t.scripttype, count: Number(t.n) || 0 }));
+        const wanted = new Set((o.types || []).map(t => t.toUpperCase()));
+        const total = types.reduce((sum, t) => sum + (!wanted.size || wanted.has(String(t.scripttype).toUpperCase()) ? Number(t.n) || 0 : 0), 0);
+        // A page past the end (the list shrank) shows the last page instead.
+        const last = Math.max(0, Math.ceil(total / pageSize) - 1), index = Math.min(o.page, last);
+        const rows = index === o.page ? first : await pageRows(index);
+        return {
+          rows: rows.map(({ rn, ...r }) => ({ ...r, deployments: Number(r.deployments) || 0, deployed: Number(r.deployed) || 0 })),
+          total, page: index, pageSize,
+          accountTotal: Number(all[0]?.n) || 0,
+          typeCounts
+        };
+      }
       if (input.operation === 'scripts') {
         const rows = await run('SELECT script.scriptid, script.id, script.name, script.scripttype, entity.entityid AS owner, file.name AS scriptfile, file.id AS fileid FROM script LEFT JOIN entity ON script.owner = entity.id LEFT JOIN file ON file.id = script.scriptfile ORDER BY script.name');
         // Deployment counts for the list (optional: the list still loads without them).
@@ -911,6 +1018,17 @@ export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
     };
     // UI and MCP share the same executor reservation, including failed calls.
     const key = `${event.sender.id}:${id}`;
+    // Scripts view: a newer page request replaces one still waiting in the
+    // queue, so typing a search never leaves a line of stale queries behind.
+    if (operation === "scripts" && options.page !== undefined) {
+      const mine = (latestScriptsPage.get(key) ?? 0) + 1;
+      latestScriptsPage.set(key, mine);
+      return schedule(key, parallel, (hold) => {
+        if (latestScriptsPage.get(key) !== mine)
+          return Promise.reject(Object.assign(Error("Replaced by a newer scripts request."), { superseded: true }));
+        return execute(hold);
+      });
+    }
     return schedule(key, parallel, execute);
   };
   ipcMain.handle("orvane:netsuite-run", run);

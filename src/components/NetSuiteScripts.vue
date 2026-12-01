@@ -17,6 +17,7 @@ import {
   watch,
 } from "vue";
 import Icon from "./Icon.vue";
+import DnaLoader from "./DnaLoader.vue";
 import WindowedScriptsBody from "./WindowedScriptsBody.vue";
 import ScriptDeploymentActions from "./ScriptDeploymentActions.vue";
 import ScriptLogs from "./ScriptLogs.vue";
@@ -69,40 +70,40 @@ const recordPicker = ref(false),
   recordSearch = ref(""),
   recordType = ref(""),
   recordRows = ref<Row[]>([]),
+  recordLoading = ref(false),
   recordAnchor = ref<HTMLElement>(),
   recordField = ref<HTMLInputElement>();
 const recordScripts = computed(() => new Set(recordRows.value.map((r) => Number(r.id))));
 
+/* ---------- Paging (UI Maker Lab r2 "Paged table") ----------
+ * Search, type chips, "On record" and column sort run in NetSuite over the
+ * whole account; the view holds one page of 50 scripts. */
+const PAGE_SIZE = 50;
+const page = ref(0),
+  total = ref(0),
+  accountTotal = ref(0),
+  serverTypeCounts = shallowRef<[string, number][]>([]),
+  loadingLabel = ref("");
+const pages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)));
+const filtering = computed(() => !!search.value.trim() || types.value.length > 0 || !!recordType.value);
+const rangeFrom = computed(() => (total.value ? page.value * PAGE_SIZE + 1 : 0));
+const rangeTo = computed(() => Math.min((page.value + 1) * PAGE_SIZE, total.value));
+/** Page buttons: first, last and the ones beside the current page. */
+const pageNumbers = computed(() => {
+  const out: (number | "…")[] = [];
+  for (let i = 0; i < pages.value; i++)
+    if (i === 0 || i === pages.value - 1 || Math.abs(i - page.value) <= 1) out.push(i);
+    else if (out[out.length - 1] !== "…") out.push("…");
+  return out;
+});
 const typeCounts = computed(() => {
-  const counts = new Map<string, number>();
-  for (const row of scripts.value) {
-    const type = String(row.scripttype || "");
-    if (type) counts.set(type, (counts.get(type) ?? 0) + 1);
-  }
+  const counts = new Map(serverTypeCounts.value);
+  // A pressed chip stays reachable even when the search leaves it no match.
+  for (const type of types.value) if (!counts.has(type)) counts.set(type, 0);
   return [...counts].sort((a, b) => b[1] - a[1] || typeLabel(a[0]).localeCompare(typeLabel(b[0])));
 });
-const filtered = computed(() => {
-  const needle = search.value.trim().toLowerCase();
-  return scripts.value
-    .filter(
-      (row) =>
-        (!types.value.length || types.value.includes(String(row.scripttype))) &&
-        (!recordType.value || recordScripts.value.has(Number(row.id))) &&
-        (!needle ||
-          [row.name, row.scriptid, row.scriptfile, row.owner, row.id].some((v) =>
-            String(v ?? "").toLowerCase().includes(needle),
-          )),
-    )
-    .sort((a, b) => {
-      const key = order.value;
-      const x = key === "deployments" ? Number(a.deployments ?? 0) : key === "scripttype" ? typeLabel(a.scripttype) : String(a[key] ?? "");
-      const y = key === "deployments" ? Number(b.deployments ?? 0) : key === "scripttype" ? typeLabel(b.scripttype) : String(b[key] ?? "");
-      const result = typeof x === "number" && typeof y === "number"
-        ? x - y
-        : String(x).localeCompare(String(y), undefined, { numeric: true });
-      return result * (descending.value ? -1 : 1);
-    });
-});
+/** The loaded page, already filtered and sorted by NetSuite. */
+const filtered = computed(() => scripts.value);
 /** The narrow list (script mode) groups by type like the mock. */
 const groups = computed(() => {
   const map = new Map<string, Row[]>();
@@ -112,7 +113,13 @@ const groups = computed(() => {
   }
   return [...map];
 });
-const selected = computed(() => scripts.value.find((r) => Number(r.id) === selectedId.value) ?? null);
+// The selected script stays selected (side panel, editor) while other pages load.
+const selectedRow = shallowRef<Row | null>(null);
+const selected = computed(
+  () =>
+    scripts.value.find((r) => Number(r.id) === selectedId.value) ??
+    (selectedRow.value && Number(selectedRow.value.id) === selectedId.value ? selectedRow.value : null),
+);
 const deploymentsOf = (row: Row | null) => {
   if (!row) return [];
   const list = deployments.value[Number(row.id)] ?? [];
@@ -140,25 +147,99 @@ function toggleType(type: string) {
   types.value = types.value.includes(type) ? types.value.filter((t) => t !== type) : [...types.value, type];
 }
 let generation = 0,
-  autoLoadKey = "";
-async function loadScripts() {
-  if (!props.environment || busy.value) return;
-  const ticket = generation;
+  listTicket = 0,
+  autoLoadKey = "",
+  filterTimer: ReturnType<typeof setTimeout> | undefined,
+  // Keyboard paging (PgUp/PgDn, ↑/↓ past the edge) selects a row of the new page.
+  pendingFocus: "first" | "last" | null = null;
+/** Reads one page; a newer request (or environment) drops older replies. */
+async function loadScripts(label = `Reloading page ${page.value + 1}`, refresh = true) {
+  if (!props.environment) return;
+  clearTimeout(filterTimer);
+  const ticket = generation,
+    mine = ++listTicket;
   busy.value = true;
+  loadingLabel.value = label;
   error.value = "";
   try {
-    const data = await props.request("scripts");
-    if (ticket !== generation) return;
-    scripts.value = Array.isArray(data.rows) ? data.rows : [];
-    deployments.value = {};
-    deploymentErrors.value = {};
-    if (selectedId.value) void loadDeployments(selectedId.value);
-    for (const id of expanded.value) void loadDeployments(id);
+    const data = await props.request("scripts", {
+      page: page.value,
+      search: search.value.trim(),
+      types: [...types.value],
+      order: order.value,
+      descending: descending.value,
+      ...(recordType.value ? { ids: [...recordScripts.value] } : {}),
+    });
+    if (ticket !== generation || mine !== listTicket) return;
+    const rows: Row[] = Array.isArray(data.rows) ? data.rows : [];
+    scripts.value = rows;
+    total.value = Number(data.total) || 0;
+    page.value = Number(data.page) || 0;
+    accountTotal.value = Number(data.accountTotal) || 0;
+    serverTypeCounts.value = Array.isArray(data.typeCounts)
+      ? data.typeCounts.map((t: Row) => [String(t.scripttype), Number(t.count) || 0] as [string, number])
+      : [];
+    if (refresh) {
+      deployments.value = {};
+      deploymentErrors.value = {};
+      if (selectedId.value) void loadDeployments(selectedId.value);
+      for (const id of expanded.value) void loadDeployments(id);
+    }
+    const focus = pendingFocus;
+    pendingFocus = null;
+    const row = focus === "first" ? rows[0] : focus === "last" ? rows.at(-1) : undefined;
+    if (row) focusRow(row);
   } catch (e) {
-    if (ticket === generation) error.value = message(e);
+    if (ticket === generation && mine === listTicket) error.value = message(e);
   } finally {
-    if (ticket === generation) busy.value = false;
+    if (ticket === generation && mine === listTicket) {
+      busy.value = false;
+      loadingLabel.value = "";
+    }
   }
+}
+/** Goes to a page (0-based) of the current search. */
+function go(target: number, focus: "first" | "last" | null = null) {
+  if (target < 0 || target >= pages.value || target === page.value) return;
+  page.value = target;
+  pendingFocus = focus;
+  void loadScripts(`Loading page ${target + 1} of ${pages.value}`, false);
+}
+// Search, chips, sort and "On record" ask NetSuite again from page 1 (debounced).
+let resetting = false;
+watch(
+  [search, types, order, descending, recordType, recordScripts],
+  (now, before) => {
+    // An environment change resets the filters; its own load covers it.
+    if (resetting) return;
+    // "On record" waits for its scripts before asking for the page.
+    if (!props.environment || recordLoading.value) return;
+    page.value = 0;
+    pendingFocus = null;
+    const all = `all ${accountTotal.value} scripts`;
+    const label =
+      now[0] !== before[0]
+        ? search.value.trim() ? `Searching ${all}` : "Loading page 1"
+        : now[2] !== before[2] || now[3] !== before[3]
+          ? `Sorting ${all}`
+          : `Filtering ${all}`;
+    // The current rows stay (dimmed) until the answer comes.
+    listTicket++;
+    busy.value = true;
+    loadingLabel.value = label;
+    clearTimeout(filterTimer);
+    // Wait for a pause in typing (350 ms) so a word is one query, not one per key.
+    filterTimer = setTimeout(() => void loadScripts(label, false), 350);
+  },
+);
+function focusRow(row: Row) {
+  select(row);
+  void nextTick(() => {
+    const target = mode.value === "table"
+      ? root.value?.querySelector<HTMLElement>(`[data-script-key="${row.id}"] .script-row`)
+      : root.value?.querySelector<HTMLElement>(`.nr[data-id="${row.id}"]`);
+    target?.focus({ preventScroll: false });
+  });
 }
 async function loadDeployments(id: number, force = false) {
   if (!props.environment || deploymentsLoading.value.includes(id)) return;
@@ -177,6 +258,7 @@ async function loadDeployments(id: number, force = false) {
 }
 function select(row: Row) {
   selectedId.value = Number(row.id);
+  selectedRow.value = row;
   void loadDeployments(Number(row.id));
 }
 function toggle(row: Row) {
@@ -204,14 +286,10 @@ function move(step: number) {
   const list = filtered.value;
   if (!list.length) return;
   const at = list.findIndex((r) => Number(r.id) === selectedId.value);
-  const next = list[Math.max(0, Math.min(list.length - 1, at < 0 ? 0 : at + step))]!;
-  select(next);
-  void nextTick(() => {
-    const target = mode.value === "table"
-      ? root.value?.querySelector<HTMLElement>(`[data-script-key="${next.id}"] .script-row`)
-      : root.value?.querySelector<HTMLElement>(`.nr[data-id="${next.id}"]`);
-    target?.focus({ preventScroll: false });
-  });
+  // ↑/↓ past the first or last row moves on to the next page.
+  if (at >= 0 && at + step >= list.length) return go(page.value + 1, "first");
+  if (at >= 0 && at + step < 0) return go(page.value - 1, "last");
+  focusRow(list[Math.max(0, Math.min(list.length - 1, at < 0 ? 0 : at + step))]!);
 }
 /** Keys of the list (they defer to text fields and the code editor). */
 function key(event: KeyboardEvent) {
@@ -240,7 +318,10 @@ function key(event: KeyboardEvent) {
     return;
   }
   if (typing || !target?.closest(".scripts-list")) return;
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+  if (event.key === "PageDown" || event.key === "PageUp") {
+    event.preventDefault();
+    go(page.value + (event.key === "PageDown" ? 1 : -1), "first");
+  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
     move(event.key === "ArrowDown" ? 1 : -1);
   } else if (mode.value === "table" && selected.value && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
@@ -312,12 +393,14 @@ const recordOptions = computed(() => {
 });
 async function chooseRecord(type: string) {
   recordPicker.value = false;
+  recordLoading.value = !!type;
   recordType.value = type;
   recordRows.value = [];
   if (!type) return;
   try {
     const data = await props.request("record-deployments", { recordType: type });
     if (recordType.value !== type) return;
+    recordLoading.value = false;
     recordRows.value = Array.isArray(data.rows) ? data.rows : [];
     // Their deployments come with the answer: open them.
     const byScript: Record<number, Row[]> = { ...deployments.value };
@@ -326,6 +409,7 @@ async function chooseRecord(type: string) {
     expanded.value = [...recordScripts.value];
     for (const id of recordScripts.value) void loadDeployments(id, true);
   } catch (e) {
+    if (recordType.value === type) recordLoading.value = false;
     error.value = message(e);
   }
 }
@@ -336,7 +420,19 @@ watch(
   () => props.environment,
   () => {
     generation++;
+    resetting = true;
+    void nextTick(() => (resetting = false));
+    clearTimeout(filterTimer);
+    pendingFocus = null;
+    page.value = 0;
+    total.value = 0;
+    accountTotal.value = 0;
+    serverTypeCounts.value = [];
+    selectedRow.value = null;
+    recordLoading.value = false;
     error.value = "";
+    busy.value = false;
+    loadingLabel.value = "";
     scripts.value = [];
     deployments.value = {};
     deploymentErrors.value = {};
@@ -408,7 +504,7 @@ const logs = ref<{ reload(): void }>();
       <strong class="sc-title">Scripts</strong>
       <label class="scripts-search">
         <Icon name="search" :size="13" />
-        <input v-model="search" placeholder="Search name, ID, file, owner" aria-label="Search scripts" spellcheck="false" />
+        <input v-model="search" placeholder="Search all scripts" aria-label="Search all scripts" spellcheck="false" />
         <kbd>/</kbd>
       </label>
       <div class="sc-types" role="group" aria-label="Script types">
@@ -445,7 +541,7 @@ const logs = ref<{ reload(): void }>();
           </button>
         </div>
       </span>
-      <button type="button" class="sc-btn" :disabled="busy" @click="loadScripts">
+      <button type="button" class="sc-btn" :disabled="busy" @click="loadScripts()">
         <Icon name="refresh" :size="13" />{{ busy ? "Loading…" : "Refresh" }}
       </button>
     </header>
@@ -468,7 +564,9 @@ const logs = ref<{ reload(): void }>();
             class="sc-rows"
             :rows="filtered"
             :expanded="expanded"
-            :reset-key="JSON.stringify([environment, search, types, order, descending, recordType])"
+            :reset-key="JSON.stringify([environment, search, types, order, descending, recordType, page])"
+            :class="{ 'sc-loading': busy && scripts.length }"
+            :aria-busy="busy"
           >
             <template #default="{ row }">
               <div :key="String(row.id)" :data-script-key="String(row.id)" class="sc-record-item">
@@ -532,10 +630,27 @@ const logs = ref<{ reload(): void }>();
             </template>
           </WindowedScriptsBody>
           <p v-if="busy && !scripts.length" class="sc-note">Reading scripts…</p>
+          <p v-else-if="!scripts.length && filtering" class="sc-note">No script in the account matches these filters.</p>
           <p v-else-if="!scripts.length" class="sc-note">No scripts found.</p>
-          <p v-else-if="!filtered.length" class="sc-note">No scripts match these filters.</p>
+          <footer v-if="scripts.length || accountTotal" class="sc-pager" aria-label="Script pages">
+            <span v-if="busy && loadingLabel" class="sc-pager-loading"><DnaLoader />{{ loadingLabel }}</span>
+            <template v-else-if="total">
+              <span class="sc-range">{{ rangeFrom }}–{{ rangeTo }}</span>
+              <span class="sc-scope">of {{ total }} {{ filtering ? `matching · searched all ${accountTotal} scripts` : "scripts" }}</span>
+            </template>
+            <span v-else class="sc-scope">0 of {{ accountTotal }} scripts match</span>
+            <span class="sc-space" />
+            <nav v-if="pages > 1" class="sc-pages">
+              <button type="button" class="sc-pg sc-pg-prev" aria-label="Previous page" title="Previous page · PgUp" :disabled="page <= 0" @click="go(page - 1)"><Icon name="right" :size="12" /></button>
+              <template v-for="(n, i) in pageNumbers" :key="n === '…' ? `gap${i}` : n">
+                <span v-if="n === '…'" class="sc-gap">…</span>
+                <button v-else type="button" class="sc-pg" :aria-current="n === page ? 'page' : undefined" :aria-label="`Page ${n + 1}`" @click="go(n)">{{ n + 1 }}</button>
+              </template>
+              <button type="button" class="sc-pg" aria-label="Next page" title="Next page · PgDn" :disabled="page >= pages - 1" @click="go(page + 1)"><Icon name="right" :size="12" /></button>
+            </nav>
+          </footer>
         </template>
-        <div v-else class="sc-narrow" role="listbox" aria-label="Scripts">
+        <div v-else class="sc-narrow" :class="{ 'sc-loading': busy && scripts.length }" role="listbox" aria-label="Scripts" :aria-busy="busy">
           <template v-for="[label, list] in groups" :key="label">
             <div class="sc-group">{{ label }} · {{ list.length }}</div>
             <button
@@ -554,8 +669,21 @@ const logs = ref<{ reload(): void }>();
               <span class="nr-id">{{ row.scriptid }}</span>
             </button>
           </template>
-          <p v-if="!filtered.length" class="sc-note">No scripts match these filters.</p>
+          <p v-if="!filtered.length" class="sc-note">No script in the account matches these filters.</p>
         </div>
+        <footer v-if="mode === 'script' && (scripts.length || accountTotal)" class="sc-pager sc-pager-narrow" aria-label="Script pages">
+          <span v-if="busy && loadingLabel" class="sc-pager-loading"><DnaLoader />{{ loadingLabel }}</span>
+          <template v-else>
+            <span class="sc-range">{{ rangeFrom }}–{{ rangeTo }}</span>
+            <span class="sc-scope">of {{ total }}</span>
+          </template>
+          <span class="sc-space" />
+          <nav v-if="pages > 1" class="sc-pages">
+            <button type="button" class="sc-pg sc-pg-prev" aria-label="Previous page" title="Previous page · PgUp" :disabled="page <= 0" @click="go(page - 1)"><Icon name="right" :size="12" /></button>
+            <span class="sc-pg sc-pg-now">{{ page + 1 }} / {{ pages }}</span>
+            <button type="button" class="sc-pg" aria-label="Next page" title="Next page · PgDn" :disabled="page >= pages - 1" @click="go(page + 1)"><Icon name="right" :size="12" /></button>
+          </nav>
+        </footer>
       </section>
       <!-- Editor (script mode only). -->
       <ScriptEditor
@@ -619,14 +747,14 @@ const logs = ref<{ reload(): void }>();
     </div>
     <footer class="sc-foot">
       <template v-if="mode === 'table'">
-        <kbd>/</kbd> search <kbd>↑</kbd><kbd>↓</kbd> move <kbd>→</kbd> deployments <kbd>Ctrl</kbd><kbd>↵</kbd> open script <kbd>C</kbd> copy script ID <kbd>Alt</kbd><kbd>L</kbd> logs
+        <kbd>/</kbd> search all <kbd>↑</kbd><kbd>↓</kbd> move <kbd>PgUp</kbd><kbd>PgDn</kbd> page <kbd>→</kbd> deployments <kbd>Ctrl</kbd><kbd>↵</kbd> open script <kbd>C</kbd> copy script ID <kbd>Alt</kbd><kbd>L</kbd> logs
       </template>
       <template v-else>
-        <kbd>Esc</kbd> back to table <kbd>↑</kbd><kbd>↓</kbd> script <kbd>Ctrl</kbd><kbd>S</kbd> save <kbd>Alt</kbd><kbd>H</kbd> history <kbd>Alt</kbd><kbd>L</kbd> logs
+        <kbd>Esc</kbd> back to table <kbd>↑</kbd><kbd>↓</kbd> script <kbd>PgUp</kbd><kbd>PgDn</kbd> page <kbd>Ctrl</kbd><kbd>S</kbd> save <kbd>Alt</kbd><kbd>H</kbd> history <kbd>Alt</kbd><kbd>L</kbd> logs
       </template>
       <span class="sc-space" />
       <span v-if="notice" class="sc-notice" role="status">{{ notice }}</span>
-      <span v-else>{{ filtered.length }} of {{ scripts.length }} scripts</span>
+      <span v-else>Search and filters run in NetSuite · {{ PAGE_SIZE }} per page</span>
     </footer>
     <div v-if="menu" class="select-popover scripts-menu" role="menu" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }">
       <button type="button" role="menuitem" @click="copy(menu.row.id, 'Internal ID')"><Icon name="copy" :size="13" />Copy internal ID <span>{{ menu.row.id }}</span></button>
@@ -879,14 +1007,98 @@ kbd {
 }
 .scripts-list {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
   border-right: 1px solid var(--sc-line);
 }
 .ns-scripts.script .scripts-list {
-  grid-template-rows: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+/* A page loading: the current rows stay, dimmed, until the answer comes. */
+.sc-loading {
+  opacity: 0.55;
+  transition: opacity 120ms ease-out;
+}
+.sc-pager {
+  grid-row: 4;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 38px;
+  padding: 0 8px 0 14px;
+  border-top: 1px solid var(--sc-line);
+  color: var(--sc-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sc-pager-narrow {
+  grid-row: 2;
+  height: 34px;
+  padding: 0 6px 0 12px;
+  font-size: 11.5px;
+}
+.sc-range {
+  color: var(--sc-strong);
+  font-weight: 500;
+}
+.sc-scope {
+  overflow: hidden;
+  color: var(--sc-faint);
+  text-overflow: ellipsis;
+}
+.sc-pager-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+  color: #365f78;
+  text-overflow: ellipsis;
+}
+.sc-pages {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.sc-pg {
+  display: inline-grid;
+  place-items: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--sc-muted);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.sc-pg:hover:not(:disabled):not(.sc-pg-now) {
+  background: #eef3f6;
+  color: var(--sc-strong);
+}
+.sc-pg[aria-current="page"] {
+  background: #e4edf2;
+  color: var(--sc-strong);
+  font-weight: 600;
+}
+.sc-pg:disabled {
+  opacity: 0.35;
+}
+.sc-pg-prev :deep(svg) {
+  transform: scaleX(-1);
+}
+.sc-pg-now {
+  cursor: default;
+}
+.sc-gap {
+  width: 18px;
+  color: var(--sc-faint);
+  text-align: center;
 }
 .sc-cols {
   display: grid;
@@ -1248,7 +1460,8 @@ kbd {
   .sc-editor {
     animation: none;
   }
-  .sc-chev :deep(svg) {
+  .sc-chev :deep(svg),
+  .sc-loading {
     transition: none;
   }
 }
