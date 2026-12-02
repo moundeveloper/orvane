@@ -352,7 +352,7 @@ test("queued follow-ups drain in order and keep the Codex session", async ({ pag
   const composer = app.getByRole("textbox", { name: "Message", exact: true });
   await composer.fill("Survey the launcher workflow for follow-ups");
   await composer.press("Enter");
-  await expect(app.getByRole("region", { name: "Run steps" }).getByText("Thinking", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(app.getByRole("region", { name: "Run steps" }).getByRole("heading", { name: "Thinking", exact: true })).toBeVisible({ timeout: 15_000 });
   await composer.fill("First queued message");
   await composer.press("Enter");
   const queue = app.getByRole("region", { name: "Queued follow-ups" });
@@ -401,7 +401,7 @@ test("a long queued follow-up keeps its buttons inside the conversation", async 
   const composer = app.getByRole("textbox", { name: "Message", exact: true });
   await composer.fill("Survey the launcher workflow for follow-ups");
   await composer.press("Enter");
-  await expect(app.getByRole("region", { name: "Run steps" }).getByText("Thinking", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(app.getByRole("region", { name: "Run steps" }).getByRole("heading", { name: "Thinking", exact: true })).toBeVisible({ timeout: 15_000 });
   await composer.fill(`Check the overflow ${"longwordwithoutbreaks".repeat(11)}`);
   await composer.press("Enter");
   const queue = app.getByRole("region", { name: "Queued follow-ups" });

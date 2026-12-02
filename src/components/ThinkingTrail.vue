@@ -219,7 +219,12 @@ function open(path: string) {
         <span v-else class="dot" aria-hidden="true" />
         <div class="body">
           <h4 :class="{ mono: step.mono, shimmer: step.status === 'running' }">
-            {{ step.title }}
+            {{ step.title }}<template v-if="step.status === 'running'"
+              ><span class="shade" :data-title="step.title" aria-hidden="true" /><span
+                class="shine"
+                :data-title="step.title"
+                aria-hidden="true"
+            /></template>
           </h4>
           <p v-if="step.detail">{{ step.detail }}</p>
           <div v-if="step.files.length" class="chips">
@@ -450,19 +455,94 @@ p {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.shimmer {
-  background: linear-gradient(90deg, #273f50 0 40%, #b4cad6 50%, #273f50 60% 100%) 0 0 / 250% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: trail-shimmer 1.8s linear infinite;
+/* The running step's title shimmer, drawn exactly like the former gradient on
+   clipped text (#273f50 with a #b4cad6 band at 40/50/60% of a 250% tile,
+   1.8 s from 100% to -150%, tile repeating) but moved only by transform, so
+   the compositor runs it. The gradient repainted every frame, and on a full
+   canvas each repaint re-layerized the whole page: about 60% of the window's
+   main thread while a turn ran.
+   The title's own text is transparent (still there for find, selection and
+   screen readers). Two CSS-content copies draw it: the light one in a window
+   with the band's fade as its mask, the dark one in a window with the same
+   fade as a hole. Each window slides with the band while its copy slides back
+   by the same amount, so the letters stay put and light + dark always add up
+   to the old gradient. Each window holds a second band (hole) 2.5 widths
+   behind the first: the repeating tile showed that one too. Sizes are in
+   title widths W: band 0.5W, light window 3W, dark window 4.75W. */
+.is-running h4.shimmer {
+  position: relative;
+  overflow: hidden;
+  color: transparent;
 }
-@keyframes trail-shimmer {
+.shine,
+.shade {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+.shine::before,
+.shade::before {
+  content: attr(data-title);
+  position: absolute;
+  top: 0;
+}
+.shine {
+  left: 0;
+  width: 300%;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 8.333%, transparent 16.667%, transparent 83.333%, #000 91.667%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 8.333%, transparent 16.667%, transparent 83.333%, #000 91.667%, transparent 100%);
+  animation: trail-shine 1.8s linear infinite;
+}
+.shine::before {
+  left: 0;
+  width: 33.3333%;
+  color: #b4cad6;
+  animation: trail-shine-copy 1.8s linear infinite;
+}
+.shade {
+  left: -325%;
+  width: 475%;
+  -webkit-mask-image: linear-gradient(90deg, #000 15.789%, transparent 21.053%, #000 26.316%, #000 68.421%, transparent 73.684%, #000 78.947%);
+  mask-image: linear-gradient(90deg, #000 15.789%, transparent 21.053%, #000 26.316%, #000 68.421%, transparent 73.684%, #000 78.947%);
+  animation: trail-shade 1.8s linear infinite;
+}
+.shade::before {
+  left: 68.421%;
+  width: 21.0526%;
+  color: #273f50;
+  animation: trail-shade-copy 1.8s linear infinite;
+}
+@keyframes trail-shine {
   from {
-    background-position: 100% 0;
+    transform: translateX(-100%);
   }
   to {
-    background-position: -150% 0;
+    transform: translateX(25%);
+  }
+}
+@keyframes trail-shine-copy {
+  from {
+    transform: translateX(300%);
+  }
+  to {
+    transform: translateX(-75%);
+  }
+}
+@keyframes trail-shade {
+  from {
+    transform: translateX(-10.526%);
+  }
+  to {
+    transform: translateX(68.421%);
+  }
+}
+@keyframes trail-shade-copy {
+  from {
+    transform: translateX(50%);
+  }
+  to {
+    transform: translateX(-325%);
   }
 }
 @keyframes trail-fade {
@@ -477,10 +557,12 @@ p {
   .picture {
     transition: none;
   }
-  .shimmer {
-    animation: none;
-    background: none;
-    -webkit-text-fill-color: currentColor;
+  .is-running h4.shimmer {
+    color: #273f50;
+  }
+  .shine,
+  .shade {
+    display: none;
   }
 }
 </style>
