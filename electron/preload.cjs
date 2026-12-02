@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld("orvaneDesktop", {
   keepAwake: (on) => ipcRenderer.invoke("orvane:keep-awake", Boolean(on)),
   /** A PNG data URL of part of Orvane's window (CSS pixels of the page). */
   captureWindow: (rect) => ipcRenderer.invoke("orvane:window-capture", rect),
+  /** Record a short Chromium trace of this window to <data>/perf-traces (the path, or null if one is running). */
+  perfTrace: (seconds, reason, auto) => ipcRenderer.invoke("orvane:perf-trace", seconds, reason, Boolean(auto)),
   onNotificationClick(callback) {
     const listener = (_event, appId) => callback(appId);
     ipcRenderer.on("orvane:notification-click", listener);

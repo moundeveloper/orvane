@@ -60,6 +60,31 @@ function takeChanges() {
   return { total, top };
 }
 
+// A freeze that keeps going (3 slow frames within 10 s) also records a 6 s
+// Chromium trace of the window through the desktop shell
+// (electron/perf-trace.mjs): it names the change behind each style and
+// layout pass. At most one per 15 minutes and 4 per launch, none in the first
+// minute (startup is slow by nature).
+type Desktop = { perfTrace?(seconds: number, reason: string, auto: boolean): Promise<string | null> };
+const TRACE_AFTER_MS = 60_000;
+const TRACE_BURST = 3;
+const TRACE_WINDOW_MS = 10_000;
+const TRACE_GAP_MS = 15 * 60_000;
+const TRACE_MAX = 4;
+let recentSlow: number[] = [];
+let lastTrace = -Infinity;
+let traces = 0;
+function maybeTrace(now: number, reason: string) {
+  const desktop = (window as unknown as { orvaneDesktop?: Desktop }).orvaneDesktop;
+  if (!desktop?.perfTrace || document.hidden || now < TRACE_AFTER_MS || traces >= TRACE_MAX || now - lastTrace < TRACE_GAP_MS) return;
+  recentSlow = [...recentSlow.filter((at) => now - at < TRACE_WINDOW_MS), now];
+  if (recentSlow.length < TRACE_BURST) return;
+  recentSlow = [];
+  lastTrace = now;
+  traces++;
+  void desktop.perfTrace(6, reason, true).catch(() => null);
+}
+
 export function startPerfRecorder() {
   if (!PerformanceObserver.supportedEntryTypes?.includes("long-animation-frame")) return;
   watchChanges();
@@ -93,6 +118,8 @@ export function startPerfRecorder() {
             src: `${short(script.sourceURL)}:${script.sourceCharPosition ?? ""}`,
           })),
       });
+      const top = entry.scripts?.slice().sort((a, b) => b.duration - a.duration)[0];
+      maybeTrace(end, `${Math.round(entry.duration)} ms frame; ${top ? `${top.invoker} ${short(top.sourceURL)}:${top.sourceCharPosition ?? ""}` : "no script"}`);
       timer ??= setTimeout(flush, 5000);
     }
   }).observe({ type: "long-animation-frame", buffered: true });

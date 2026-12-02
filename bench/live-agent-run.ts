@@ -15,6 +15,9 @@ const data = process.env.DATA!;
 const frames = JSON.parse(readFileSync(process.env.RUN!, "utf8")) as { at: number; view: any }[];
 const read = JSON.parse(readFileSync(process.env.READ!, "utf8"));
 const sessions = JSON.parse(readFileSync(process.env.SESSIONS!, "utf8"));
+// The run may come from another chat than READ: retag it to READ's session,
+// otherwise the app never shows it as that chat's live run.
+for (const f of frames) Object.assign(f.view, { sessionId: read.session.sessionId, profileId: read.session.profileId, folder: read.session.project });
 const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined)) as Record<string, string>;
 const app = await electron.launch({ args: ["electron/main.mjs"], env: { ...env, ORVANE_DATA_DIR: data, ORVANE_MCP_STATE_DIR: data, ORVANE_PORT: "5198", ORVANE_USER_DATA: join(data, "profile") } });
 try {
@@ -24,9 +27,15 @@ try {
   // The shared event socket, answered here: run events replay the recorded
   // states and then stream growing text every 80 ms; other streams stay quiet.
   let streamed = 0;
+  let runOpens = 0;
+  // One streaming timer at a time: a reopened run stream replaces the old one,
+  // otherwise timers pile up and the bench itself runs out of memory.
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let timerId: unknown;
   await page.context().routeWebSocket(/\/__orvane\/events$/, (ws) => {
     ws.onMessage((raw) => {
       const { op, id, url } = JSON.parse(String(raw));
+      if (op === "close" && id === timerId) { clearInterval(timer); timer = undefined; }
       if (op !== "open") return;
       ws.send(JSON.stringify({ id, kind: "open" }));
       if (!String(url).includes("run-events")) return;
@@ -34,7 +43,10 @@ try {
       for (const f of frames) send({ ...f.view, status: "running" });
       const base = { ...frames[frames.length - 1].view, status: "running" };
       let text = String(base.text || "");
-      const timer = setInterval(() => {
+      runOpens++;
+      clearInterval(timer);
+      timerId = id;
+      timer = setInterval(() => {
         text += ` word${streamed++} streamed text with some **bold** and \`code\``;
         if (streamed % 10 === 0) text += "\n\n- item one\n- item two\n\n";
         try { send({ ...base, text, textParts: [...(base.textParts || []).slice(0, -1), text] }); } catch { clearInterval(timer); }
@@ -60,6 +72,47 @@ try {
   const app_ = page.locator(".agent-sessions-app").first();
   await app_.getByRole("button", { name: new RegExp(read.session.title.slice(0, 30).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }).first().click();
   await page.waitForTimeout(5000);
+  // A/B: THREAD_CSS=<css> is injected once the chat is open (e.g. to try a block flow).
+  if (process.env.THREAD_CSS) { await page.addStyleTag({ content: process.env.THREAD_CSS }); await page.waitForTimeout(1000); console.log("injected:", process.env.THREAD_CSS); }
+  if (process.env.SHOT) { await page.screenshot({ path: process.env.SHOT }); console.log("shot:", process.env.SHOT, "| thread children:", await app_.locator(".cs-thread > *").count(), "| live els:", await app_.locator("[class*=live]").count()); }
+  // MICRO=1: in this same page, time "grow the last message + forced layout" with
+  // the thread as grid, then as block flow. Deterministic A/B, no replay timing.
+  if (process.env.MICRO) {
+    await page.evaluate("window.__name = (f) => f");
+    const result = await page.evaluate(async () => {
+      const thread = document.querySelector(".cs-thread") as HTMLElement;
+      const chat = thread.closest(".cs-chat") as HTMLElement || thread.parentElement!;
+      const last = thread.lastElementChild as HTMLElement;
+      const style = document.createElement("style");
+      document.head.append(style);
+      const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+      const time = async (css: string) => {
+        style.textContent = css;
+        await frame(); void chat.scrollHeight; await frame();
+        const out: number[] = [];
+        for (let i = 0; i < 40; i++) {
+          const s = document.createElement("span");
+          s.textContent = ` grow ${i} with some more words to wrap the line`;
+          last.append(s);
+          const t0 = performance.now();
+          chat.scrollTop = chat.scrollHeight;
+          out.push(performance.now() - t0);
+          await frame();
+        }
+        out.sort((a, b) => a - b);
+        return { median: +out[20].toFixed(2), p90: +out[36].toFixed(2), max: +out[39].toFixed(2) };
+      };
+      const grid1 = await time("");
+      const block1 = await time(".cs-thread{display:block!important}.cs-thread>*+*{margin-top:16px}");
+      const grid2 = await time("");
+      const block2 = await time(".cs-thread{display:block!important}.cs-thread>*+*{margin-top:16px}");
+      style.remove();
+      return { elements: document.getElementsByTagName("*").length, threadChildren: thread.children.length, threadElements: thread.getElementsByTagName("*").length, grid1, block1, grid2, block2 };
+    });
+    console.log("MICRO", JSON.stringify(result));
+    await app.close();
+    process.exit(0);
+  }
 
   const cpu = async () => Object.fromEntries((await app.evaluate(({ app, webContents }) => {
     const main = webContents.getAllWebContents().find((c) => c.getType() === "window")!.getOSProcessId();
@@ -88,9 +141,9 @@ try {
   console.log("read hits:", JSON.stringify(hits.slice(-8)), "apps:", await page.locator(".agent-sessions-app").count());
   console.log("hidden:", await page.evaluate(() => document.hidden), "trail:", await app_.locator(".cs-trail, .thinking-trail, [class*=trail]").count(), "elapsed:", await app_.locator(".cs-trail-time").first().textContent().catch(() => "none"));
   console.log("vue state:", await page.evaluate(() => { const el: any = document.querySelector(".agent-sessions-app"); let c = el?.__vueParentComponent; while (c && !c.setupState?.run) c = c.parent; const s = c?.setupState; return s ? JSON.stringify({ status: s.run?.status, id: s.run?.id, live: s.live, working: s.working, active: s.active }) : "no component"; }));
-  console.log("streamed updates so far:", streamed, "chat title:", await app_.locator(".cs-title, h2, header").first().textContent().catch(() => "?"));
+  console.log("run stream opens:", runOpens, "streamed updates so far:", streamed, "chat title:", await app_.locator(".cs-title, h2, header").first().textContent().catch(() => "?"));
   // A 5 s Chromium trace: where the window's main-thread time goes, by event.
-  {
+  if (process.env.TRACE) {
     const events: any[] = [];
     cdp.on("Tracing.dataCollected", (e: any) => events.push(...e.value));
     const done = new Promise((r) => cdp.once("Tracing.tracingComplete", r));

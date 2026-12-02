@@ -76,3 +76,40 @@ This analysis's uncommitted changes, all tested unless noted:
 Measured effect of the first three, owner's workspace, 150 s idle: total CPU across all Orvane processes about 39.6 → 24.4 s (−38%), one run each.
 
 Open decision from earlier: Browser pages that contain any `<iframe>` are never unloaded (they count as "may hold unsaved work"), which keeps NetSuite, Pinterest and pcpartpicker in memory. Allowing pages with only cross-site iframes to unload is the owner's call.
+
+## Update, December 2, 2026: the grid hypothesis is ruled out
+
+### Measured
+
+- **In-page A/B** (`MICRO=1 bench/live-agent-run.ts`): in the same page, grow the last message, then read `scrollHeight`, 40 times with `.cs-thread` as grid, then as block flow, twice each.
+
+  | Chat | Thread elements | Grid median / max | Block median / max |
+  | --- | ---: | --- | --- |
+  | Long history (66 messages) | 3,126 | 1.1–1.7 / 4.4–5.4 ms | 1.0–1.3 / 1.9–2.4 ms |
+  | Short (6 messages) | 507 | 1.7–2.2 / 3.6–3.8 ms | 1.5–2.2 / 2.4–4.0 ms |
+
+  The grid costs at most about 1 ms more. The owner's window paid 150–290 ms per update, about 100× more. **The grid is not the cause.**
+- **Owner's log re-read** (15:55–16:04, field `forcedLayoutMs`): 1,304 slow frames, 308 s. Of that, 289 s is `DOMWebSocket.onmessage` (the shared event socket), and **285 s of it is forced style and layout**. Script work itself is close to zero. Long Animation Frames names only the entry point, so the line inside the handler that forces it is still unknown: it may be `present()`'s `scrollHeight` read or any other synchronous reader during Vue's flush.
+
+### Corrections to the December 1 notes
+
+- The "long real conversation" replay (8.0 CPU-s, small layout counters) did not show a live run. The captured run (`live-frames-long.json`) belongs to the "bundles view mock" chat, not to "Water simulation…", so the app never attached it. That number measured an idle long chat.
+- The bench started a new 80 ms streaming timer on every reopen of the run stream and never stopped the old ones, so long runs ran out of memory. Fixed: one timer at a time.
+- The bench sometimes opens the run stream twice at startup. The live run then does not render (`trail: 0`, `layouts 0`), so CPU numbers from such runs are invalid. Check the `trail:` line before comparing.
+
+### Bench changes
+
+- `THREAD_CSS`: CSS injected after the chat opens. `SHOT`: screenshot path. `TRACE`: enable the 5 s trace (off by default; it held a lot of memory). `MICRO`: the in-page A/B above.
+- Run frames are retagged to `READ`'s session. For a long history with a live run, use the run's own chat with the long chat's messages in front (`combo-read.json` = `long-read` messages + `live-read`).
+
+### Where this leaves us
+
+The copy of the workspace never reproduces the cost (0.6 ms yesterday, 1–2 ms today). Something present only in the running window makes each small update invalidate a lot of style or layout: live Browser guests, long uptime, a `:has()` rule on `html` (AgentLauncher.vue has about 60 `html:has(.workspace.wallpaper-dark …)` rules), or state such as the canvas camera changing during the run. Next step: capture a Chromium trace **with invalidation tracking** from the owner's real window while an agent streams. Electron's `contentTracing` can record that from the main process without a debugging port, but it needs a change in `electron/main.mjs` and a full restart.
+
+### Trace capture added (December 2)
+
+- `electron/perf-trace.mjs` records a Chromium trace of the window through its own DevTools protocol (`webContents.debugger`, JSON events; Electron's `contentTracing` writes Perfetto protobuf instead). Categories include `disabled-by-default-devtools.timeline.invalidationTracking`, so every style recalc and layout lists the change that caused it and the JS line behind it.
+- `src/perfRecorder.ts` asks for one 6 s trace when 3 slow frames land within 10 s. Never in the first minute after load, at most once per 15 minutes, 4 per launch. Skipped while DevTools is attached to the window.
+- Automatic traces run only for the owner's workspace (no `ORVANE_DATA_DIR`), or with `ORVANE_PERF_TRACE=1`; `ORVANE_PERF_TRACE=0` turns them off. Saved to `.orvane/perf-traces/`, newest 3 kept, with a `.meta.json` (renderer pid, reason).
+- Read with `node bench/read-perf-trace.mjs` (newest trace by default): main-thread time, biggest style and layout passes with element and object counts, and the invalidations, overall and in the 300 ms before the worst recalc.
+- Test: `tests/perf-trace.spec.ts`.

@@ -37,6 +37,7 @@ import { startNetSuiteBroker } from "./netsuite-broker.mjs";
 import { createNetSuiteSessionTracker } from "./netsuite-session-tracker.mjs";
 import { setupTouchpad } from "./touchpad.mjs";
 import { setupAurora } from "./aurora.mjs";
+import { setupPerfTrace } from "./perf-trace.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const port = Number(process.env.ORVANE_PORT || 5173);
@@ -938,6 +939,13 @@ function workspaceWindow(event) {
     return mainWindow;
   }
 }
+// A short trace of the window when the slow-frame recorder sees it freezing.
+setupPerfTrace({
+  ipcMain,
+  workspaceWindow,
+  directory: process.env.ORVANE_DATA_DIR || join(root, ".orvane"),
+  autoAllowed: process.env.ORVANE_PERF_TRACE === "1" || (!process.env.ORVANE_DATA_DIR && process.env.ORVANE_PERF_TRACE !== "0"),
+});
 ipcMain.handle("orvane:displays", (event) => {
   if (!isOrvane(event.senderFrame?.url || "")) return [];
   const chosen = chosenDisplayId();
