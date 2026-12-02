@@ -90,3 +90,91 @@ test("an unseen page pauses its cross-site iframes and animations too", async ({
     frame.server.close();
   }
 });
+
+// A service worker serves every tab of its site in the partition. Pausing an
+// unseen tab used to pause that worker too, so another tab of the same site
+// stayed blank and loading (Pinterest: head half parsed, no body). The unseen
+// tab's own dedicated worker is still paused.
+test("an unseen page does not pause the service worker other tabs of its site use", async ({}, info) => {
+  test.setTimeout(180_000);
+  const workerTicks: Record<string, number> = {};
+  const server = createServer((req, res) => {
+    const url = new URL(req.url!, "http://x");
+    if (url.pathname === "/sw.js") {
+      res.setHeader("content-type", "text/javascript");
+      return res.end(`self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (e) => e.waitUntil(clients.claim()));
+self.addEventListener("fetch", (e) => e.respondWith(fetch(e.request)));`);
+    }
+    if (url.pathname === "/app.js") {
+      res.setHeader("content-type", "text/javascript");
+      return res.end(`if (navigator.serviceWorker.controller) {
+  document.title = "Worker fixture " + location.search.slice(1);
+  new Worker("/worker.js", { name: location.search.slice(1) });
+}`);
+    }
+    if (url.pathname === "/worker.js") {
+      res.setHeader("content-type", "text/javascript");
+      return res.end(`setInterval(() => fetch("/tick?" + self.name), 100)`);
+    }
+    if (url.pathname === "/tick") {
+      workerTicks[url.search.slice(1)] = (workerTicks[url.search.slice(1)] ?? 0) + 1;
+      return res.end();
+    }
+    // A script in the head, like Pinterest's: the parser waits for it.
+    res.setHeader("content-type", "text/html");
+    res.end(`<title>Worker setup</title><script src="/app.js"></script>
+<body><script>
+if (!navigator.serviceWorker.controller)
+  navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready).then(() => location.reload());
+</script></body>`);
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const data = info.outputPath("data");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined)) as Record<string, string>;
+  const app = await electron.launch({
+    args: ["electron/main.mjs"],
+    env: { ...env, ORVANE_PORT: "5233", ORVANE_DATA_DIR: data, ORVANE_MCP_STATE_DIR: data, ORVANE_USER_DATA: info.outputPath("profile") },
+  });
+  try {
+    const page = await app.firstWindow();
+    await page.locator('main[data-ready="true"]').waitFor({ timeout: 60_000 });
+    await page.evaluate(() => localStorage.setItem("orvane.browser.pauseAfterMs", "200"));
+    await page.getByRole("button", { name: "Workspace options" }).click();
+    await page.getByRole("button", { name: "Create Browser", exact: true }).click();
+    const browser = page.locator(".browser-view");
+    const address = browser.getByRole("textbox", { name: "Address" });
+    const go = async (url: string) => {
+      await address.fill(url);
+      await address.focus();
+      await page.keyboard.press("Enter");
+    };
+    await go(`${origin}/?a`);
+    await expect(browser.locator(".browser-tab.active")).toContainText("Worker fixture a", { timeout: 20_000 });
+    await expect.poll(() => workerTicks.a ?? 0, { timeout: 15_000 }).toBeGreaterThan(5);
+
+    // A new tab hides the first one, which is paused with its own worker.
+    await browser.getByRole("button", { name: "New tab", exact: true }).click();
+    const pausedA = () =>
+      app.evaluate(({ webContents }) =>
+        webContents.getAllWebContents().find((c) => c.getType() === "webview" && c.getURL().endsWith("/?a"))!.debugger.isAttached(),
+      );
+    await expect.poll(pausedA, { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(1500); // auto-attached workers are paused by now
+    const ticksA = workerTicks.a;
+    await page.waitForTimeout(1000);
+    expect(workerTicks.a - ticksA).toBe(0);
+
+    // Another tab of the same site still loads through the shared worker.
+    await go(`${origin}/?b`);
+    await expect(browser.locator(".browser-tab.active")).toContainText("Worker fixture b", { timeout: 15_000 });
+    await expect.poll(() => workerTicks.b ?? 0, { timeout: 10_000 }).toBeGreaterThan(5);
+    expect(await pausedA()).toBe(true);
+    expect(workerTicks.a - ticksA).toBe(0);
+  } finally {
+    await app.close();
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+  }
+});

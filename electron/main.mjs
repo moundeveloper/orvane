@@ -1431,7 +1431,20 @@ async function pauseGuest(guest) {
     // them too (the Animation domain restores their rate when it detaches).
     await debug.sendCommand("Animation.enable", {}).catch(() => undefined);
     await debug.sendCommand("Animation.setPlaybackRate", { playbackRate: 0 }).catch(() => undefined);
-    await debug.sendCommand("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => undefined);
+    // Other tabs can depend on the same origin's workers. Keep those workers
+    // running, while pausing child frames and workers owned by this page.
+    await debug.sendCommand("Target.setAutoAttach", {
+      autoAttach: true,
+      waitForDebuggerOnStart: false,
+      flatten: true,
+      filter: [
+        { type: "browser", exclude: true },
+        { type: "tab", exclude: true },
+        { type: "service_worker", exclude: true },
+        { type: "shared_worker", exclude: true },
+        {},
+      ],
+    }).catch(() => undefined);
   } catch {
     resumeGuest(guest);
   }
