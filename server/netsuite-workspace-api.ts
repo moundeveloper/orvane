@@ -33,6 +33,9 @@ const requestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("suitecloud-file"), account, path: z.string().min(1).max(500) }).strict(),
   z.object({ action: z.literal("suitecloud-deploy"), account, dryRun: z.boolean().optional() }).strict(),
   z.object({ action: z.literal("task-runs"), account }).strict(),
+  z.object({ action: z.literal("suitelets"), account }).strict(),
+  z.object({ action: z.literal("save-suitelet"), account, url: z.string().min(1).max(2000), name: z.string().max(120) }).strict(),
+  z.object({ action: z.literal("remove-suitelet"), account, url: z.string().min(1).max(2000) }).strict(),
 ]);
 
 export function netSuiteWorkspaceApi(directory: string): Plugin {
@@ -93,6 +96,9 @@ export function netSuiteWorkspaceApi(directory: string): Plugin {
         case "remove": store.remove(r.account, r.kind, r.key); data = { ok: true }; break;
         case "approve": store.mark(r.account, r.kind, r.key, "approve", r.value); data = { ok: true }; break;
         case "disable": store.mark(r.account, r.kind, r.key, "disable", r.value); data = { ok: true }; break;
+        case "suitelets": data = store.suitelets(r.account); break;
+        case "save-suitelet": data = store.saveSuitelet(r.account, r.url, r.name); break;
+        case "remove-suitelet": store.removeSuitelet(r.account, r.url); data = { ok: true }; break;
         case "suitecloud": data = await workspace.status(r.account, r.refresh === true); break;
         case "suitecloud-auth": data = await workspace.chooseAuth(r.account, r.authId); break;
         case "suitecloud-connect": {

@@ -46,8 +46,10 @@ const props = defineProps<{
   environments: { value: string; label: string }[];
   request: (op: string, args?: Record<string, unknown>) => Promise<Row>;
   requestFor: (environment: string, op: string, args?: Record<string, unknown>) => Promise<Row>;
+  /** A bundle ID to select, e.g. from the NetSuite page widget. */
+  initialBundle?: string;
 }>();
-const emit = defineEmits<{ "open-script": [script: { id: number; scriptid: string }] }>();
+const emit = defineEmits<{ "open-script": [script: { id: number; scriptid: string }]; "opened-initial": [] }>();
 
 type View = "list" | "bundle" | "sdf";
 
@@ -459,6 +461,20 @@ function key(event: KeyboardEvent) {
   else if (k === "c") event.preventDefault(), toggleType("created");
   else if (k === "o") event.preventDefault(), openSdf();
 }
+watch(
+  [() => props.initialBundle, bundles],
+  ([id, list]) => {
+    if (!id || !list.length) return;
+    if (list.some((b) => b.bundleId === id)) {
+      search.value = "";
+      types.value = [];
+      selectedId.value = id;
+      view.value = "list";
+      void nextTick(() => root.value?.querySelector('.bn-r[aria-selected="true"]')?.scrollIntoView({ block: "center" }));
+    }
+    emit("opened-initial");
+  },
+);
 // Last, so everything it resets exists: a new environment starts clean.
 watch(
   () => props.environment,

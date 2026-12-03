@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createSuiteCloudWorkspace, parseAuthIds, parseAuthInfo, summarizeCli } from "../server/suitecloud-workspace.ts";
 import { CertificateService } from "../server/certificates.ts";
 import type { CertificateData } from "../src/certificates.ts";
-import { readSdfGuide } from "../server/netsuite-sdf-tools.ts";
+import { connectWithCertificate, readSdfGuide } from "../server/netsuite-sdf-tools.ts";
 import { NetSuiteMemoryStore, plantedNote } from "../server/netsuite-memory.ts";
 import { createTaskRuns } from "../electron/netsuite-task-runs.mjs";
 import { writeArgs, pageReadArgs } from "../electron/netsuite-broker-protocol.mjs";
@@ -110,6 +110,54 @@ test("certificate setup uses the stored key path and preserves auth on failure",
     await certificates.invoke("archive", { id: pair.id, archived: true });
     await assert.rejects(workspace.connectCertificate("4027610_SB1", pair.id, "some-cert-id", certificates), /active certificate pair/);
     assert(calls.every((args) => !args.includes("-i") && !args.includes("--interactive") && args[0] !== "account:setup"));
+  } finally {
+    certificates.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("AI connect picks the account's only valid certificate pair, or asks which one", async () => {
+  const dir = await temp();
+  const certificates = new CertificateService(dir, "test.sqlite");
+  try {
+    const { environments } = await certificates.invoke("environment-save", { name: "Dev sandbox", accountId: "4027610-sb1" }) as CertificateData;
+    const generate = async (name: string, notAfter = Date.now() + 86400000) =>
+      (await certificates.invoke("generate", {
+        name, purpose: "SuiteCloud", environmentId: environments[0]!.id,
+        commonName: "SuiteCloud", bits: 2048, hash: "sha256", certFilename: "cert.pem", keyFilename: "key.pem",
+        notBefore: new Date(Date.now() - 60_000).toISOString(),
+        notAfter: new Date(notAfter).toISOString(),
+      }) as CertificateData).certificates.find((c) => c.name === name)!;
+    const calls: string[][] = [];
+    const fake = fakeCli(calls, { authAccount: "999" });
+    const workspace = createSuiteCloudWorkspace(dir, async (cwd, args, timeout, ci) => {
+      if (args[0] === "account:setup:ci") calls.push(args);
+      return fake(cwd, args);
+    });
+    // No pair yet: the user has to make one and upload it to NetSuite first.
+    await assert.rejects(connectWithCertificate(workspace, certificates, "4027610_SB1", "cert-1"), /No valid certificate pair for account 4027610_SB1/);
+    // One valid pair: used without asking.
+    const first = await generate("Sandbox pair");
+    const connected = await connectWithCertificate(workspace, certificates, "4027610_SB1", "cert-1");
+    assert.deepEqual(connected.certificatePair, { id: first.id, name: "Sandbox pair" });
+    assert.equal("authId" in connected && connected.authId, "orvane-4027610_sb1");
+    assert.equal(calls.at(-1)!.at(-1), first.keyPath);
+    // Two valid pairs: nothing runs; the AI gets the list to ask the user.
+    const second = await generate("Renewed pair");
+    const before = calls.length;
+    const ask = await connectWithCertificate(workspace, certificates, "4027610_SB1", "cert-2");
+    assert.ok("chooseCertificatePair" in ask);
+    assert.deepEqual(ask.chooseCertificatePair.map((p) => p.name).sort(), ["Renewed pair", "Sandbox pair"]);
+    assert.ok(ask.chooseCertificatePair.every((p) => !("keyPath" in p) && !("certPath" in p)));
+    assert.equal(calls.length, before);
+    // The pair the user named is used; a pair of another account is refused.
+    const named = await connectWithCertificate(workspace, certificates, "4027610_SB1", "cert-2", second.id);
+    assert.deepEqual(named.certificatePair, { id: second.id, name: "Renewed pair" });
+    assert.equal(calls.at(-1)!.at(-1), second.keyPath);
+    await assert.rejects(connectWithCertificate(workspace, certificates, "1964539", "cert-2", second.id), /not an active, valid pair/);
+    // Expired and archived pairs are never offered.
+    await certificates.invoke("archive", { id: second.id, archived: true });
+    assert.deepEqual(certificates.suiteCloudPairs("4027610_SB1").map((p) => p.id), [first.id]);
   } finally {
     certificates.close();
     await rm(dir, { recursive: true, force: true });

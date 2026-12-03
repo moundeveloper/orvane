@@ -1788,6 +1788,21 @@ async function openGitEvent(event: Event) {
   if (app.layoutHidden && canEdit.value) app.layoutHidden = false;
   await focusApp(app);
 }
+// The NetSuite page widget (Browser, Ctrl+M) opens a result in the NetSuite
+// app: bring that app into view, then pass it the target. detail.handled tells
+// the widget an app took it (otherwise it opens the NetSuite page instead).
+async function openNetSuiteEvent(event: Event) {
+  const detail = (event as CustomEvent<Record<string, unknown> & { handled?: boolean }>).detail;
+  if (!detail) return;
+  const app = liveApps.value.find((a) => flatten(a.blocks).some((b) => b.kind === "netsuite"));
+  const block = app && flatten(app.blocks).find((b) => b.kind === "netsuite");
+  if (!app || !block) return;
+  detail.handled = true;
+  if (app.layoutHidden && canEdit.value) app.layoutHidden = false;
+  await focusApp(app);
+  await nextTick();
+  window.dispatchEvent(new CustomEvent("orvane:netsuite-navigate", { detail: { ...detail, blockId: block.id } }));
+}
 function focusAppById(appId: string) {
   const app = workspace.apps.find((a) => a.id === appId);
   if (!app) return;
@@ -4806,6 +4821,7 @@ onMounted(() => {
   window.addEventListener("orvane:open-link", openLinkEvent);
   window.addEventListener(MOCK_READY_OPEN, mockReadyOpenEvent);
   window.addEventListener("orvane:open-git", openGitEvent);
+  window.addEventListener("orvane:open-netsuite", openNetSuiteEvent);
   window.addEventListener(CLAUDE_LOGIN_EVENT, claudeLoginEvent);
   window.addEventListener("orvane:palette", paletteEvent);
   window.addEventListener("orvane:send-selection", sendSelectionEvent);
@@ -4838,6 +4854,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("orvane:open-link", openLinkEvent);
   window.removeEventListener(MOCK_READY_OPEN, mockReadyOpenEvent);
   window.removeEventListener("orvane:open-git", openGitEvent);
+  window.removeEventListener("orvane:open-netsuite", openNetSuiteEvent);
   window.removeEventListener(CLAUDE_LOGIN_EVENT, claudeLoginEvent);
   window.removeEventListener("orvane:palette", paletteEvent);
   window.removeEventListener("orvane:send-selection", sendSelectionEvent);

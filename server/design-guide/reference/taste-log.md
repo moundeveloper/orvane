@@ -146,6 +146,16 @@ Quotes are the owner's own words (typos kept out). Newest last. Add to this file
 
 - Rejected the environment chip (account ID, e.g. `1964539`) in the Bundles toolbar and breadcrumb: the NetSuite app's environment selector already shows which environment you are on, so repeating it inside a view is noise.
 
+## No redundant information in views (03.12.2026)
+
+- Rejected again, as a standing rule: the environment chip (`4027610_SB1`) in the NetSuite Records, Custom records, Scripts parameters and page-widget mocks. The NetSuite app's environment selector already shows it. Don't repeat in a view what the app around it already shows (environment, account, current app name); check the surrounding chrome before adding a label.
+
+## NetSuite page widget (03.12.2026)
+
+- Rejected the Ctrl+M widget's footer at 640px: the key hints ran into their labels ("Ctrl ↵NetSuite page") and past the edge. Hint rows must fit without overlapping or clipping: widen the panel (now 780px), give each hint its own keys-then-label group, and wrap to a second line rather than cut text.
+- Wanted Magic NetSuite's saved (starred) Suitelets in the widget: save the Suitelet page you are on with its parameters, list saved ones even before typing, search deployed Suitelets, Ctrl+D to save or remove.
+- Rejected again at 780px: a record's vendor and memo were cut with "…". Panel now 960px and record rows show their detail line in full (up to two lines). Tab must pick the typed record type without moving to it first, and never move focus out of the widget.
+
 ## UI Maker versions, compare and Lab (03.12.2026)
 
 - Versions belong beside the section tabs (Review / Inspect / Compare / Lab), not in a strip at the bottom of the artboard. It must be obvious which version is open and which is the latest: the open one is the filled control, the newest carries a Latest tag, an older one says "of vN" and offers Go to vN.

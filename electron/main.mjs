@@ -140,6 +140,8 @@ const CANVAS_GESTURES = `(() => {
       if (key === "tab") name = event.shiftKey ? "tab-back" : "tab-next";
       else if (event.shiftKey) name = ({ a: "search", c: "copy-url", t: "reopen-tab", p: "commands", k: "agent", l: "send-selection" })[key];
       else if (/^[1-9]$/.test(key)) name = "tab-" + key;
+      // NetSuite search (Magic NetSuite's Ctrl+M), only on NetSuite account pages.
+      else if (key === "m" && /[.]app[.]netsuite[.]com$/i.test(location.hostname)) name = "netsuite-find";
       else name = ({ k: "palette", l: "address", t: "new-tab", w: "close-tab", b: "library",
         o: "promote-peek", f: "find", [String.fromCharCode(92)]: "sidebar" })[key];
     }

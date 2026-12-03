@@ -20,6 +20,7 @@ import Icon from "./Icon.vue";
 import DnaLoader from "./DnaLoader.vue";
 import WindowedScriptsBody from "./WindowedScriptsBody.vue";
 import ScriptDeploymentActions from "./ScriptDeploymentActions.vue";
+import ScriptParameters from "./ScriptParameters.vue";
 import ScriptLogs from "./ScriptLogs.vue";
 import ScriptEditor from "./ScriptEditor.vue";
 import type { Block } from "../model";
@@ -128,6 +129,23 @@ const deploymentsOf = (row: Row | null) => {
     : list;
 };
 const selectedDeployments = computed(() => deploymentsOf(selected.value));
+/** The deployment whose parameters are open under its row (scriptdeployment.primarykey). */
+const paramsFor = ref<number | null>(null);
+function toggleParams(deployment: Row) {
+  const id = Number(deployment.primarykey);
+  paramsFor.value = paramsFor.value === id ? null : id;
+}
+/** P: the selected script's parameters, on its first deployment shown. */
+async function paramsKey() {
+  const row = selected.value;
+  if (!row) return;
+  if (mode.value === "table" && !expanded.value.includes(Number(row.id))) toggle(row);
+  await loadDeployments(Number(row.id));
+  const open = deploymentsOf(row).find((d) => Number(d.primarykey) === paramsFor.value);
+  if (open) return void (paramsFor.value = null);
+  const first = deploymentsOf(row)[0];
+  if (first) paramsFor.value = Number(first.primarykey);
+}
 const columns = [
   { label: "Name", key: "name" },
   { label: "Type", key: "scripttype" },
@@ -336,6 +354,9 @@ function key(event: KeyboardEvent) {
     else void openScript();
   } else if (event.key.toLowerCase() === "c" && !event.ctrlKey && !event.metaKey && selected.value) {
     void copy(selected.value.scriptid, "Script ID");
+  } else if (event.key.toLowerCase() === "p" && !event.ctrlKey && !event.metaKey && !event.altKey && selected.value) {
+    event.preventDefault();
+    void paramsKey();
   }
 }
 /* ---------- Copy IDs (right-click) ---------- */
@@ -602,10 +623,10 @@ const logs = ref<{ reload(): void }>();
                     <div class="sc-dcols sc-dhead">
                       <span>Deployment</span><span>Deployed</span><span>Status</span><span>Log level</span><span>{{ recordBound(row.scripttype) ? "Applies to" : "" }}</span><span />
                     </div>
+                    <template v-for="d in deploymentsOf(row)" :key="String(d.primarykey)">
                     <div
-                      v-for="d in deploymentsOf(row)"
-                      :key="String(d.primarykey)"
                       class="sc-dcols sc-drow"
+                      :class="{ 'sc-params-open': paramsFor === Number(d.primarykey) }"
                       @contextmenu="contextMenu($event, row, d)"
                     >
                       <span class="sc-mono sc-strong" :title="String(d.scriptid)">{{ d.scriptid }}</span>
@@ -620,10 +641,20 @@ const logs = ref<{ reload(): void }>();
                         :request="request"
                         :open-record="openRecord"
                         :open-page="openPage"
+                        :params-open="paramsFor === Number(d.primarykey)"
                         @error="error = $event"
                         @ran="selectedId === Number(row.id) && logs?.reload()"
+                        @params="toggleParams(d)"
                       />
                     </div>
+                    <ScriptParameters
+                      v-if="paramsFor === Number(d.primarykey)"
+                      :deployment="d"
+                      :request="request"
+                      :siblings="deploymentsOf(row)"
+                      @close="paramsFor = null"
+                    />
+                    </template>
                   </template>
                 </div>
               </div>
@@ -713,9 +744,8 @@ const logs = ref<{ reload(): void }>();
           <div class="sc-side-title"><strong>Deployments</strong><span>{{ selectedDeployments.length }}</span></div>
           <p v-if="deploymentsLoading.includes(Number(selected.id)) && !deployments[Number(selected.id)]" class="sc-note">Reading deployments…</p>
           <p v-else-if="!selectedDeployments.length" class="sc-note">No deployments.</p>
+          <template v-for="d in selectedDeployments" :key="String(d.primarykey)">
           <div
-            v-for="d in selectedDeployments"
-            :key="String(d.primarykey)"
             class="sc-side-dep"
             @contextmenu="contextMenu($event, selected, d)"
           >
@@ -730,10 +760,20 @@ const logs = ref<{ reload(): void }>();
               :request="request"
               :open-record="openRecord"
               :open-page="openPage"
+              :params-open="paramsFor === Number(d.primarykey)"
               @error="error = $event"
               @ran="logs?.reload()"
+              @params="toggleParams(d)"
             />
           </div>
+          <ScriptParameters
+            v-if="paramsFor === Number(d.primarykey)"
+            :deployment="d"
+            :request="request"
+            :siblings="selectedDeployments"
+            @close="paramsFor = null"
+          />
+          </template>
         </div>
         <ScriptLogs
           ref="logs"
@@ -747,7 +787,7 @@ const logs = ref<{ reload(): void }>();
     </div>
     <footer class="sc-foot">
       <template v-if="mode === 'table'">
-        <kbd>/</kbd> search all <kbd>↑</kbd><kbd>↓</kbd> move <kbd>PgUp</kbd><kbd>PgDn</kbd> page <kbd>→</kbd> deployments <kbd>Ctrl</kbd><kbd>↵</kbd> open script <kbd>C</kbd> copy script ID <kbd>Alt</kbd><kbd>L</kbd> logs
+        <kbd>/</kbd> search all <kbd>↑</kbd><kbd>↓</kbd> move <kbd>PgUp</kbd><kbd>PgDn</kbd> page <kbd>→</kbd> deployments <kbd>P</kbd> parameters <kbd>Ctrl</kbd><kbd>↵</kbd> open script <kbd>C</kbd> copy script ID <kbd>Alt</kbd><kbd>L</kbd> logs
       </template>
       <template v-else>
         <kbd>Esc</kbd> back to table <kbd>↑</kbd><kbd>↓</kbd> script <kbd>PgUp</kbd><kbd>PgDn</kbd> page <kbd>Ctrl</kbd><kbd>S</kbd> save <kbd>Alt</kbd><kbd>H</kbd> history <kbd>Alt</kbd><kbd>L</kbd> logs

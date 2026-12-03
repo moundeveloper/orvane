@@ -149,7 +149,26 @@ test("NetSuite views browse data and save queries", async ({ page }, info) => {
             return {
               deploymentId: args.deploymentId,
               parameters: [
-                { id: "custscript_batch", label: "Batch size", type: "integer", value: 50, text: "50" },
+                { id: "custscript_batch", label: "Batch size", type: "integer", value: 50, text: "50", help: "Invoices per map stage." },
+                {
+                  id: "custscript_search",
+                  label: "Source saved search",
+                  type: "select",
+                  value: "1407",
+                  text: "CTK Invoices to sync",
+                  options: [
+                    { value: "1407", text: "CTK Invoices to sync" },
+                    { value: "1842", text: "CTK Invoices to sync (SB)" },
+                  ],
+                },
+                // Enough fields that the old fixed 340px popover ran past the window.
+                ...Array.from({ length: 12 }, (_, i) => ({
+                  id: `custscript_extra_${i}`,
+                  label: `Extra setting ${i + 1}`,
+                  type: "text",
+                  value: `value ${i + 1}`,
+                  text: `value ${i + 1}`,
+                })),
               ],
             };
           if (op === "save-deployment-parameters") {
@@ -267,10 +286,26 @@ test("NetSuite views browse data and save queries", async ({ page }, info) => {
   await invoiceDeployment.getByRole("button", { name: "Run" }).click();
   await expect(invoiceDeployment.getByRole("status")).toContainText("Processing", { timeout: 10_000 });
   await page.screenshot({ path: info.outputPath("scripts-table.png") });
-  // Parameters: edit and save with Ctrl+S.
+  // Parameters open inline under the deployment row (they used to be a fixed
+  // popover whose bottom, Save included, was cut off by the window).
   await invoiceDeployment.getByRole("button", { name: "Parameters" }).click();
-  const parameters = page.getByRole("dialog", { name: "Deployment parameters" });
-  const batch = parameters.getByRole("textbox");
+  const parameters = app.getByRole("region", { name: "Parameters of customdeploy_invoice" });
+  await expect(app.locator(".sc-sub").getByRole("region", { name: "Parameters of customdeploy_invoice" })).toBeVisible();
+  const saveParameters = parameters.getByRole("button", { name: /^Save/ });
+  await saveParameters.scrollIntoViewIfNeeded();
+  await expect(saveParameters).toBeInViewport({ ratio: 0.99 });
+  await page.screenshot({ path: info.outputPath("scripts-parameters-footer.png") });
+  const copyJson = parameters.getByRole("button", { name: "Copy as JSON" });
+  await copyJson.scrollIntoViewIfNeeded();
+  await expect(copyJson).toBeInViewport({ ratio: 0.99 });
+  await page.screenshot({ path: info.outputPath("scripts-parameters.png") });
+  await expect(parameters.getByText("Invoices per map stage.")).toBeVisible();
+  // A select parameter is picked by name and saved by internal ID.
+  await parameters.getByRole("combobox", { name: "Source saved search" }).click();
+  await page.getByRole("option", { name: "CTK Invoices to sync (SB) · #1842" }).click();
+  await expect(parameters.getByText("Was CTK Invoices to sync")).toBeVisible();
+  await parameters.getByRole("button", { name: "Revert Source saved search" }).click();
+  const batch = parameters.getByRole("textbox", { name: "Batch size" });
   await expect(batch).toHaveValue("50");
   await batch.fill("75");
   // A failed save keeps the edit on screen, so it can be retried.
@@ -731,7 +766,7 @@ test("NetSuite workspace tabs keep separate views, split and restore", async ({
   await page.getByRole("button", { name: "Create NetSuite app" }).click();
   const app = page.locator(".ns-workspace");
   const strip = app.getByRole("tablist", { name: "NetSuite" });
-  await app.locator(".ns-home .home-open").filter({ hasText: "Scripts" }).click();
+  await app.locator(".ns-home .home-open").filter({ has: page.getByText("Scripts", { exact: true }) }).click();
   await expect(strip.getByRole("tab", { name: "Scripts" })).toBeVisible();
   await app.getByRole("button", { name: "New NetSuite tab" }).click();
   await expect(strip.getByRole("tab", { name: "Home" })).toHaveAttribute(

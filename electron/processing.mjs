@@ -175,12 +175,12 @@ export function setupProcessing({ partition, isOrvane }) {
     const path = { script: '/app/common/scripting/script.nl', deployment: '/app/common/scripting/scriptrecord.nl', file: '/app/common/media/mediaitem.nl', folder: '/app/common/media/mediaitemfolder.nl' }[kind];
     host.send('orvane:open-tab', { from: source.id, url: `${origin}${path}?id=${id}`, background: false });
   }
-  // A Suitelet page of this environment, in a Browser tab (Scripts: Open Suitelet).
+  // A NetSuite page of this environment, in a Browser tab (Open Suitelet, a record, a custom record list).
   function openPage(host, origin, url, background = false) {
     if (!netSuite(origin)) throw Error('Invalid NetSuite environment.');
     let target;
     try { target = new URL(String(url)); } catch { throw Error('Invalid NetSuite page.'); }
-    if (target.origin !== origin || target.pathname !== '/app/site/hosting/scriptlet.nl') throw Error('Only Suitelet pages of this environment can be opened.');
+    if (target.origin !== origin || !target.pathname.startsWith('/app/')) throw Error('Only NetSuite pages of this environment can be opened.');
     const source = listSources(host).find(w => site(w.getURL())?.origin === origin);
     if (!source) throw Error('Open a Browser tab for this environment first.');
     host.send('orvane:open-tab', { from: source.id, url: target.href, background: background === true });
