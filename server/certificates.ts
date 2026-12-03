@@ -143,6 +143,16 @@ export class CertificateService {
       })),
     };
   }
+  /** Active, currently valid pairs of this NetSuite account (no file paths), for connecting SuiteCloud. */
+  suiteCloudPairs(accountId: string) {
+    const { certificates, environments } = this.list();
+    const normalize = (value: string) => value.toUpperCase().replaceAll("-", "_");
+    const accountEnvironments = new Set(environments.filter((env) => normalize(env.accountId) === normalize(accountId)).map((env) => env.id));
+    const now = Date.now();
+    return certificates
+      .filter((pair) => !pair.archived && accountEnvironments.has(pair.environmentId) && Date.parse(pair.notBefore) <= now && Date.parse(pair.notAfter) > now)
+      .map((pair) => ({ id: pair.id, name: pair.name, notAfter: pair.notAfter, fingerprint: pair.fingerprint, createdAt: pair.createdAt }));
+  }
   async suiteCloudKeyPath(pairId: string, accountId: string) {
     const { certificates, environments } = this.list();
     const pair = certificates.find((record) => record.id === pairId && !record.archived);

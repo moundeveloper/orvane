@@ -1,11 +1,11 @@
 <script setup lang="ts">
 // The actions of one deployment, the same in the table and the side panel:
 // Run (Map/Reduce, Scheduled) with its live state, Open Suitelet, Parameters
-// and Open record. Copy IDs is on the row's right-click menu.
+// and Open record. Copy IDs is on the row's right-click menu. Parameters open
+// inline under the row; the parent renders them (see ScriptParameters.vue).
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import DnaLoader from "./DnaLoader.vue";
-import ScriptParameters from "./ScriptParameters.vue";
 import {
   deployed,
   message,
@@ -25,8 +25,10 @@ const props = defineProps<{
   request: NetSuiteRequest;
   openRecord: (kind: string, id: unknown) => unknown;
   openPage?: (url: string, background?: boolean) => Promise<void>;
+  /** Whether this deployment's parameters are open under its row. */
+  paramsOpen?: boolean;
 }>();
-const emit = defineEmits<{ error: [text: string]; ran: [] }>();
+const emit = defineEmits<{ error: [text: string]; ran: []; params: [] }>();
 const id = computed(() => Number(props.deployment.primarykey));
 const run = computed(() => runs.get(runKey(props.environment, id.value)));
 const live = computed(() => run.value?.phase === "starting" || run.value?.phase === "running");
@@ -83,8 +85,6 @@ async function openSuitelet(event: MouseEvent) {
     opening.value = false;
   }
 }
-const paramsButton = ref<HTMLButtonElement>();
-const paramsOpen = ref(false);
 </script>
 
 <template>
@@ -122,14 +122,13 @@ const paramsOpen = ref(false);
       <Icon name="external" :size="12" />Open Suitelet
     </button>
     <button
-      ref="paramsButton"
       type="button"
       class="da-icon"
       :class="{ on: paramsOpen }"
       aria-label="Parameters"
-      title="Parameters"
-      :aria-expanded="paramsOpen"
-      @click="paramsOpen = !paramsOpen"
+      title="Parameters · P"
+      :aria-expanded="paramsOpen === true"
+      @click="emit('params')"
     >
       <Icon name="settings" :size="13" />
     </button>
@@ -142,13 +141,6 @@ const paramsOpen = ref(false);
     >
       <Icon name="external" :size="13" />
     </button>
-    <ScriptParameters
-      v-if="paramsOpen && paramsButton"
-      :deployment="deployment"
-      :anchor="paramsButton"
-      :request="request"
-      @close="paramsOpen = false"
-    />
   </span>
 </template>
 

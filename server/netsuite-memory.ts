@@ -41,8 +41,39 @@ export interface AccountMemory {
   scripts: SavedScript[];
 }
 
+/** A Suitelet the user saved for the Browser's NetSuite search (Ctrl+M), as Magic NetSuite's starred Suitelets. */
+export interface SavedSuitelet {
+  url: string;
+  name: string;
+  script: string;
+  deploy: string;
+  savedAt: number;
+}
+
 export const accountKey = (account: string) => account.trim().toUpperCase().replaceAll("-", "_");
 const NAME = /^[a-z0-9][a-z0-9_-]{0,59}$/i;
+
+/**
+ * A Suitelet page of this account, without session or sign-in parameters.
+ * Its own parameters stay, so a saved Suitelet reopens the same view.
+ */
+export function suiteletTarget(raw: string, account: string) {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  const host = /^([a-z0-9-]+)\.app\.netsuite\.com$/i.exec(url.hostname)?.[1];
+  const script = url.searchParams.get("script"), deploy = url.searchParams.get("deploy");
+  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || !host || accountKey(host) !== accountKey(account)) return null;
+  if (url.pathname !== "/app/site/hosting/scriptlet.nl" || !script || !deploy || !/^[\w-]{1,60}$/.test(script) || !/^[\w-]{1,60}$/.test(deploy)) return null;
+  for (const key of [...url.searchParams.keys()])
+    if (/token|session|password|secret|auth|^ns-at$|^h$|^compid$|^whence$/i.test(key)) url.searchParams.delete(key);
+  url.hash = "";
+  url.searchParams.sort();
+  return { url: url.href, script, deploy };
+}
 
 /** Why a note looks planted rather than a fact about the account, or null. */
 export function plantedNote(text: string) {
@@ -143,6 +174,28 @@ export class NetSuiteMemoryStore {
     else if ("approved" in entry) entry.approved = value;
     else entry.reviewed = value;
     this.write(memory);
+  }
+  /** Saved Suitelets, newest first. Kept apart from agent memory: agents never see or write them. */
+  suitelets(account: string): SavedSuitelet[] {
+    return ((this.database().appData(`netsuite-suitelets:${accountKey(account)}`) as SavedSuitelet[] | undefined) ?? []).slice().sort((a, b) => b.savedAt - a.savedAt);
+  }
+  saveSuitelet(account: string, raw: string, name: string) {
+    const target = suiteletTarget(raw, account);
+    if (!target) throw Error("Only Suitelet pages of this account can be saved.");
+    const clean = name.trim().replace(/\s+/g, " ");
+    if (!clean || clean.length > 120) throw Error("A saved Suitelet name is 1–120 characters.");
+    const list = this.suitelets(account);
+    const old = list.find((s) => s.url === target.url);
+    if (!old && list.length >= 200) throw Error("This account has 200 saved Suitelets; remove some first.");
+    const saved: SavedSuitelet = { ...target, name: clean, savedAt: old?.savedAt ?? Date.now() };
+    this.database().saveAppData(`netsuite-suitelets:${accountKey(account)}`, [saved, ...list.filter((s) => s !== old)]);
+    return saved;
+  }
+  removeSuitelet(account: string, url: string) {
+    const list = this.suitelets(account);
+    const next = list.filter((s) => s.url !== url);
+    if (next.length === list.length) throw Error("No saved Suitelet with this address.");
+    this.database().saveAppData(`netsuite-suitelets:${accountKey(account)}`, next);
   }
   recordRun(account: string, name: string, ok: boolean, note?: string) {
     const memory = this.read(account);

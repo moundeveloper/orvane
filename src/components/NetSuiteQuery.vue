@@ -37,7 +37,10 @@ const props = defineProps<{
   openRecord: (kind: string, id: unknown) => unknown;
   files: QueryFile[];
   stateKey: string;
+  /** A query file to open as the active tab (e.g. from Records: Open as SuiteQL). */
+  openFile?: string;
 }>();
+const emit = defineEmits<{ "opened-file": [] }>();
 const files = computed(() => props.files);
 function readState(): Record<string, any> {
   try {
@@ -110,6 +113,15 @@ function openQuery(id: string) {
   if (!openQueryTabs.value.includes(id)) openQueryTabs.value.push(id);
   activeFile.value = id;
 }
+watch(
+  () => props.openFile,
+  (id) => {
+    if (!id || !files.value.some((f) => f.id === id)) return;
+    openQuery(id);
+    emit("opened-file");
+  },
+  { immediate: true },
+);
 function closeQueryTab(id: string) {
   if (openQueryTabs.value.length < 2 || busy.value) return;
   const index = openQueryTabs.value.indexOf(id);

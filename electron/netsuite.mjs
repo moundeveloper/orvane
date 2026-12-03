@@ -130,6 +130,12 @@ export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
         "clear-script-logs",
         "suitelet-url",
         "record-deployments",
+        // Records and Custom records views (port of Magic NetSuite's record pages).
+        "record-types",
+        "record-detail",
+        "record-urls",
+        // NetSuite's Global Search (the Ctrl+M widget: any record by its name or number).
+        "global-search",
         // Bundles view (port of Magic NetSuite's bundle pages).
         "bundle-sdf-status",
         "bundle-sdf-convert",
@@ -334,6 +340,22 @@ export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
       (typeof options.recordType !== "string" || !/^[a-z0-9_]{1,100}$/i.test(options.recordType))
     )
       throw Error("Invalid record type.");
+    if (
+      ["record-detail", "record-urls"].includes(operation) &&
+      (typeof options.kind !== "string" || !/^[a-z][a-z0-9_]{0,99}$/.test(options.kind))
+    ) throw Error("Choose a SuiteScript record type.");
+    if (operation === "record-detail" && (!Number.isSafeInteger(options.id) || options.id <= 0))
+      throw Error("Choose a positive internal ID.");
+    if (
+      operation === "record-urls" &&
+      (!Array.isArray(options.ids) || !options.ids.length || options.ids.length > 50 ||
+        !options.ids.every((n) => Number.isSafeInteger(n) && n > 0) ||
+        (options.edit !== undefined && typeof options.edit !== "boolean"))
+    ) throw Error("Choose up to 50 records.");
+    if (
+      operation === "global-search" &&
+      (typeof options.keywords !== "string" || !options.keywords.trim() || options.keywords.length > 200)
+    ) throw Error("Global search takes 1–200 characters.");
     const offset = options.offset ?? 0;
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1000000)
       throw Error("Invalid result offset.");
@@ -374,6 +396,8 @@ export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
         ids: options.ids,
         order: options.order,
         descending: options.descending,
+        edit: options.edit,
+        keywords: options.keywords,
       },
       origin: id,
     }).replace(/</g, "\\u003c");
@@ -558,15 +582,32 @@ export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
         } catch (error) { return await putBack(error); }
       }
       if (input.operation === 'deployment-parameters') {
-        // The deployment's custscript parameters, as Magic's script page edits them.
+        // The deployment's custscript parameters, as Magic's script page edits them. Dynamic mode,
+        // so select fields can list their choices (getSelectOptions is dynamic-only).
         if (!N.record?.load) throw Error('Reading a deployment is unavailable for this role.');
-        const rec = await N.record.load.promise({ type: 'scriptdeployment', id: input.options.deploymentId });
+        const rec = await N.record.load.promise({ type: 'scriptdeployment', id: input.options.deploymentId, isDynamic: true });
         const plain = v => v instanceof Date ? v.toISOString() : v;
-        const parameters = rec.getFields().filter(id => /^custscript/i.test(id)).map(id => {
+        const ids = rec.getFields().filter(id => /^custscript/i.test(id));
+        // Help text from the parameter's own definition (Customization > Script parameters).
+        const help = new Map();
+        for (let i = 0; i < ids.length; i += 200) {
+          const chunk = ids.slice(i, i + 200);
+          const rows = await run("SELECT scriptid, description FROM customfield WHERE fieldtype = 'SCRIPT' AND UPPER(scriptid) IN (" + chunk.map(() => '?').join(', ') + ')', chunk.map(id => id.toUpperCase())).catch(() => []);
+          for (const row of rows) if (row.description) help.set(String(row.scriptid).toLowerCase(), String(row.description));
+        }
+        const parameters = ids.map(id => {
           let field = null; try { field = rec.getField({ fieldId: id }); } catch {}
           let text = null; try { text = rec.getText({ fieldId: id }); } catch {}
           const value = rec.getValue({ fieldId: id });
-          return { id, label: field?.label || id, type: field?.type || null, value: Array.isArray(value) ? value.map(plain) : plain(value ?? null), text: Array.isArray(text) ? text.join(', ') : text ?? null };
+          let options = null, truncated = false;
+          if (field && (field.type === 'select' || field.type === 'multiselect') && typeof field.getSelectOptions === 'function') {
+            try {
+              const all = field.getSelectOptions({}) || [];
+              truncated = all.length > 1000;
+              options = all.slice(0, 1000).map(o => ({ value: String(o.value), text: String(o.text ?? o.value) })).filter(o => o.value !== '');
+            } catch {}
+          }
+          return { id, label: field?.label || id, type: field?.type || null, value: Array.isArray(value) ? value.map(plain) : plain(value ?? null), text: Array.isArray(text) ? text.join(', ') : text ?? null, help: help.get(id.toLowerCase()) || null, options, truncated };
         }).sort((a, b) => String(a.label).localeCompare(String(b.label)));
         return { deploymentId: input.options.deploymentId, scriptid: rec.getValue({ fieldId: 'scriptid' }) || null, parameters };
       }
@@ -596,6 +637,80 @@ export function setupNetSuite(isOrvane, partition, processing, lifecycle = {}) {
         if (!input.options.recordType)
           return { recordTypes: await run("SELECT sd.recordtype AS recordtype, COUNT(*) AS deployments FROM scriptdeployment sd WHERE sd.recordtype IS NOT NULL GROUP BY sd.recordtype ORDER BY sd.recordtype") };
         return { rows: await run('SELECT s.id, s.name, s.scriptid, s.scripttype, sd.primarykey, sd.scriptid AS deployment, sd.isdeployed, sd.status, sd.loglevel, sd.recordtype FROM scriptdeployment sd JOIN script s ON s.id = sd.script WHERE UPPER(sd.recordtype) = UPPER(?) ORDER BY s.name, sd.scriptid', [input.options.recordType]) };
+      }
+      if (input.operation === 'record-types') {
+        // Magic's record type list: N/record's Type enum plus every custom record type.
+        const words = key => key.toLowerCase().split('_').filter(Boolean).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+        const standard = Object.entries(N.record?.Type || {}).map(([key, value]) => ({ id: String(value).toLowerCase(), name: words(key), custom: false }));
+        const custom = (await run("SELECT internalid, name, scriptid FROM customrecordtype WHERE isinactive = 'F'").catch(() => []))
+          .map(r => ({ id: String(r.scriptid).toLowerCase(), name: String(r.name || r.scriptid), custom: true, typeId: Number(r.internalid) }));
+        const seen = new Set();
+        return { types: [...custom, ...standard].filter(t => t.id && !seen.has(t.id) && seen.add(t.id)) };
+      }
+      if (input.operation === 'global-search') {
+        // The same index as the search box at the top of NetSuite: every record type, by name or number.
+        if (!N.search?.global) throw Error('Global search is unavailable for this NetSuite role.');
+        const found = await N.search.global.promise({ keywords: input.options.keywords });
+        const text = (r, name) => { try { return String(r.getValue({ name }) ?? ''); } catch { return ''; } };
+        return { rows: found.slice(0, 50).map(r => ({ id: Number(r.id), recordType: String(r.recordType || '').toLowerCase(), name: text(r, 'name'), type: text(r, 'type'), info1: text(r, 'info1'), info2: text(r, 'info2') })), total: found.length };
+      }
+      if (input.operation === 'record-urls') {
+        // NetSuite's own address for each record (Open in a Browser tab).
+        return { urls: input.options.ids.map(id => new URL(N.url.resolveRecord({ recordType: input.options.kind, recordId: id, isEditMode: input.options.edit === true }), location.origin).href) };
+      }
+      if (input.operation === 'record-detail') {
+        // Magic's Record Detail: every body field and sublist, plus its system notes and the scripts on its type.
+        if (!N.record?.load) throw Error('Record loading is unavailable for this NetSuite role.');
+        const kind = input.options.kind, id = input.options.id;
+        const rec = await N.record.load.promise({ type: kind, id });
+        const plain = v => v instanceof Date ? v.toISOString() : v;
+        const cut = v => typeof v === 'string' && v.length > 4000 ? v.slice(0, 4000) + '…' : v;
+        const shown = v => v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && !v.length);
+        // getText costs ~20 ms a call: only select fields with a value have a text that differs.
+        const choice = type => type === 'select' || type === 'multiselect';
+        const fields = rec.getFields().map(fieldId => {
+          let field = null; try { field = rec.getField({ fieldId }); } catch {}
+          let value = null; try { value = rec.getValue({ fieldId }); } catch {}
+          let text = null;
+          if (choice(field?.type) && shown(value)) try { text = rec.getText({ fieldId }); } catch {}
+          value = Array.isArray(value) ? value.map(plain) : plain(value ?? null);
+          text = Array.isArray(text) ? text.join(', ') : text ?? null;
+          return { id: fieldId, label: field?.label || '', type: field?.type || null, value: cut(value), text: cut(text) };
+        });
+        const sublists = [];
+        for (const sublistId of rec.getSublists().slice(0, 40)) {
+          let lines = 0; try { lines = Math.max(0, rec.getLineCount({ sublistId })); } catch {}
+          if (!lines) continue;
+          let columns = []; try { columns = rec.getSublistFields({ sublistId }).slice(0, 120); } catch {}
+          // Labels and types from the first line.
+          const info = new Map(columns.map(c => { let f = null; try { f = rec.getSublistField({ sublistId, fieldId: c, line: 0 }); } catch {} return [c, { label: f?.label || '', type: f?.type || null }]; }));
+          const rows = [];
+          for (let line = 0; line < Math.min(lines, 200); line++) {
+            const row = {};
+            for (const fieldId of columns) {
+              let value = null, text = null;
+              try { value = plain(rec.getSublistValue({ sublistId, fieldId, line })); } catch {}
+              if (!shown(value)) continue;
+              if (choice(info.get(fieldId)?.type)) try { text = rec.getSublistText({ sublistId, fieldId, line }); } catch {}
+              row[fieldId] = [cut(Array.isArray(value) ? value.join(', ') : value), cut(Array.isArray(text) ? text.join(', ') : text)];
+            }
+            rows.push(row);
+          }
+          // Only columns with a value on some line.
+          const used = columns.filter(c => rows.some(r => c in r)).map(c => ({ id: c, label: info.get(c)?.label || '' }));
+          sublists.push({ id: sublistId, lines, columns: used, rows });
+        }
+        // System notes: transactions, entities and items share one record type ID each; custom records use theirs.
+        let noteType = null;
+        if (kind.startsWith('customrecord')) noteType = Number((await run('SELECT internalid FROM customrecordtype WHERE LOWER(scriptid) = ?', [kind]).catch(() => []))[0]?.internalid) || null;
+        else if ((await run('SELECT t.id FROM transaction t WHERE t.id = ? AND LOWER(t.recordtype) = ?', [id, kind]).catch(() => [])).length) noteType = -30;
+        else if (['customer', 'vendor', 'employee', 'contact', 'partner', 'lead', 'prospect', 'othername', 'job'].includes(kind)) noteType = -9;
+        else if (kind.endsWith('item')) noteType = -10;
+        let notes = null;
+        if (noteType !== null) notes = await run("SELECT TO_CHAR(sn.date, 'YYYY-MM-DD HH24:MI:SS') AS at, BUILTIN.DF(sn.name) AS who, sn.field, sn.oldvalue, sn.newvalue, sn.context, sn.type FROM systemnote sn WHERE sn.recordid = ? AND sn.recordtypeid = ? ORDER BY sn.date DESC, sn.id DESC", [id, noteType]).then(r => r.slice(0, 300)).catch(() => null);
+        const scripts = await run('SELECT s.id, s.name, s.scriptid, s.scripttype, sd.primarykey, sd.scriptid AS deployment, sd.isdeployed, sd.status FROM scriptdeployment sd JOIN script s ON s.id = sd.script WHERE UPPER(sd.recordtype) = UPPER(?) ORDER BY s.name, sd.scriptid', [kind]).catch(() => []);
+        let url = null; try { url = new URL(N.url.resolveRecord({ recordType: kind, recordId: id }), location.origin).href; } catch {}
+        return { kind, id, url, fields, sublists, notes, scripts };
       }
       if (input.operation === 'bundle-sdf-file' || input.operation === 'bundle-sdf-archive') {
         // NetSuite writes the result to SuiteBundles/SDF_Conversions/sdf_conversion_<id>.zip;

@@ -6,6 +6,8 @@ import NetSuiteHome from "./NetSuiteHome.vue";
 import NetSuiteFileCabinet from "./NetSuiteFileCabinet.vue";
 import NetSuiteScripts from "./NetSuiteScripts.vue";
 import NetSuiteBundles from "./NetSuiteBundles.vue";
+import NetSuiteRecords from "./NetSuiteRecords.vue";
+import NetSuiteCustomRecords from "./NetSuiteCustomRecords.vue";
 import NetSuiteQuery, { type QueryFile } from "./NetSuiteQuery.vue";
 import NetSuiteSuiteCloud from "./NetSuiteSuiteCloud.vue";
 import NetSuiteMemory from "./NetSuiteMemory.vue";
@@ -37,7 +39,7 @@ function environmentLabel(tab: Tab) {
   return `${tab.name} (${host.split(".")[0]!.replace(/-/g, "_").toUpperCase()})`;
 }
 type Row = Record<string, unknown>;
-type AppId = "scripts" | "bundles" | "files" | "query" | "suitecloud" | "memory";
+type AppId = "scripts" | "bundles" | "records" | "customrecords" | "files" | "query" | "suitecloud" | "memory";
 type TrailItem = { app: AppId; environment: string; visitedAt: number };
 type ViewKind = "home" | "dashboard" | AppId;
 type ViewTab = {
@@ -47,10 +49,17 @@ type ViewTab = {
   version: number;
   file?: { id: number; name: string };
   script?: { id: number; scriptid: string };
+  /** One-time targets handed to an app when it opens (cleared once used). */
+  record?: { type: string; id?: number };
+  customType?: string;
+  bundle?: string;
+  queryFile?: string;
 };
 const validApp = (value: unknown): value is AppId =>
   value === "scripts" ||
   value === "bundles" ||
+  value === "records" ||
+  value === "customrecords" ||
   value === "files" ||
   value === "query" ||
   value === "suitecloud" ||
@@ -105,6 +114,8 @@ const VIEW_LABELS: Record<ViewKind, [string, string]> = {
   dashboard: ["Dashboards", "layers"],
   scripts: ["Scripts", "code"],
   bundles: ["Bundles", "archive"],
+  records: ["Records", "database"],
+  customrecords: ["Custom records", "layers"],
   files: ["File Cabinet", "folder"],
   query: ["SuiteQL", "search"],
   suitecloud: ["SuiteCloud", "box"],
@@ -402,7 +413,7 @@ async function openRecord(kind: string, id: unknown) {
     error.value = message(e);
   }
 }
-/** A Suitelet page in a Browser tab (Scripts: Open Suitelet). */
+/** A NetSuite page of this environment in a Browser tab (Open Suitelet, records). */
 async function openPage(url: string, background = false) {
   if (!api?.openPage) throw Error("Opening pages requires Orvane Desktop.");
   await api.openPage(selected.value, url, background);
@@ -414,6 +425,45 @@ function editScriptFile(file: { id: number; name: string }) {
 function openScript(script: { id: number; scriptid: string }) {
   focusedTab.value.script = script;
   openApp("scripts");
+}
+function openRecords(record: { type: string; id?: number }) {
+  focusedTab.value.record = record;
+  openApp("records");
+}
+function openCustomRecords(scriptid: string) {
+  focusedTab.value.customType = scriptid;
+  openApp("customrecords");
+}
+function openBundle(bundleId: string) {
+  focusedTab.value.bundle = bundleId;
+  openApp("bundles");
+}
+/** A SELECT from Records or Custom records, as a new SuiteQL query. */
+function openQuery(sql: string) {
+  const file = { id: uid(), name: sql.match(/\bFROM\s+([a-z0-9_]+)/i)?.[1] ?? "Query", sql };
+  files.value = [...files.value, file];
+  focusedTab.value.queryFile = file.id;
+  openApp("query");
+}
+// The page widget on a NetSuite Browser tab opens its results here
+// (App.vue finds this app and sends the target with orvane:netsuite-navigate).
+function navigateEvent(event: Event) {
+  const detail = (event as CustomEvent<{
+    blockId: string;
+    environment: string;
+    app: AppId;
+    script?: { id: number; scriptid: string };
+    record?: { type: string; id?: number };
+    customType?: string;
+    bundle?: string;
+  }>).detail;
+  if (!detail || detail.blockId !== props.block.id || !validApp(detail.app)) return;
+  if (tabs.value.some((t) => t.id === detail.environment)) selected.value = detail.environment;
+  if (detail.script) return openScript(detail.script);
+  if (detail.record) return openRecords(detail.record);
+  if (detail.customType) return openCustomRecords(detail.customType);
+  if (detail.bundle) return openBundle(detail.bundle);
+  openApp(detail.app);
 }
 async function fileRequest(operation: string, args: Row = {}): Promise<Row> {
   if (!api || !selected.value) throw Error("Choose an environment.");
@@ -498,8 +548,10 @@ onMounted(() => {
   });
   document.addEventListener("pointerdown", dismissAppMenu, true);
   document.addEventListener("keydown", escapeAppMenu);
+  window.addEventListener("orvane:netsuite-navigate", navigateEvent);
 });
 onBeforeUnmount(() => {
+  window.removeEventListener("orvane:netsuite-navigate", navigateEvent);
   stopProcessing?.();
   document.removeEventListener("pointerdown", dismissAppMenu, true);
   document.removeEventListener("keydown", escapeAppMenu);
@@ -614,7 +666,7 @@ onBeforeUnmount(() => {
           </p>
           <KeepAlive
             v-else
-            :include="['NetSuiteScripts', 'NetSuiteBundles', 'NetSuiteQuery']"
+            :include="['NetSuiteScripts', 'NetSuiteBundles', 'NetSuiteQuery', 'NetSuiteRecords', 'NetSuiteCustomRecords']"
           >
             <NetSuiteDashboard
               v-if="tab.view === 'dashboard'"
@@ -654,7 +706,31 @@ onBeforeUnmount(() => {
               :environments="otherEnvironments"
               :request="bundleRequest"
               :request-for="bundleRequestFor"
+              :initial-bundle="tab.bundle"
               @open-script="openScript"
+              @opened-initial="tab.bundle = undefined"
+            />
+            <NetSuiteRecords
+              v-else-if="tab.view === 'records'"
+              :block="block"
+              :environment="selected"
+              :request="bundleRequest"
+              :open-page="openPage"
+              :initial="tab.record"
+              @open-script="openScript"
+              @open-query="openQuery"
+              @opened-initial="tab.record = undefined"
+            />
+            <NetSuiteCustomRecords
+              v-else-if="tab.view === 'customrecords'"
+              :environment="selected"
+              :request="bundleRequest"
+              :open-page="openPage"
+              :initial-type="tab.customType"
+              @open-records="openRecords({ type: $event.id })"
+              @open-script="openScript"
+              @open-query="openQuery"
+              @opened-initial="tab.customType = undefined"
             />
             <NetSuiteQuery
               v-else-if="tab.view === 'query'"
@@ -664,6 +740,8 @@ onBeforeUnmount(() => {
               :open-record="openRecord"
               :files="files"
               :state-key="tab.id"
+              :open-file="tab.queryFile"
+              @opened-file="tab.queryFile = undefined"
             />
             <NetSuiteSuiteCloud
               v-else-if="tab.view === 'suitecloud'"

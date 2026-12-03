@@ -107,6 +107,7 @@ import BrowserDrawer, {
 } from "./BrowserDrawer.vue";
 import PasswordsPanel from "./PasswordsPanel.vue";
 import BrowserSourcesWidget from "./BrowserSources.vue";
+import NetSuitePageFind from "./NetSuitePageFind.vue";
 import { readBrowserSources, sameSourcePage, sourceHighlightScript, SOURCE_MESSAGE, type BrowserSources, type SourcePassage } from "../browserHighlights";
 import { importImageData } from "../imageDrop";
 import { addWorkbenchWidget, REFRESH_BROWSER_CLIP, workbenchEditable, type BrowserClipRequest, type ClipRect } from "../workbenchWidgets";
@@ -1135,6 +1136,58 @@ function closeFind() {
   }
   webviews.get(id)?.focus();
 }
+// ---- NetSuite search (Ctrl+M on a NetSuite tab): Orvane's widget over the page ----
+// The page's record (nlapiGetRecordType/Id) is read first so the widget can
+// list what runs on it. Ctrl+M again, Esc, another tab or an outside press closes it.
+const NETSUITE_CONTEXT = `(() => {
+  const title = document.title || "";
+  try {
+    const type = typeof nlapiGetRecordType === "function" ? nlapiGetRecordType() : null;
+    const id = typeof nlapiGetRecordId === "function" ? Number(nlapiGetRecordId()) || null : null;
+    return { type: type ? String(type) : null, id, title };
+  } catch { return { type: null, id: null, title }; }
+})()`;
+type NetSuiteContext = { type: string | null; id: number | null; title: string };
+const netsuiteFind = ref<{ tabId: string; origin: string; url: string; context: NetSuiteContext | null; key: number } | null>(null);
+let netsuiteFindKey = 0;
+async function openNetSuiteFind() {
+  const tab = activeTab.value;
+  const view = tab && webviews.get(tab.id);
+  if (!tab || !view) return;
+  if (netsuiteFind.value?.tabId === tab.id) return closeNetSuiteFind();
+  let origin: string;
+  try {
+    const url = new URL(tab.url);
+    if (!/[.]app[.]netsuite[.]com$/i.test(url.hostname)) return;
+    origin = url.origin;
+  } catch {
+    return;
+  }
+  const key = ++netsuiteFindKey;
+  const context = (await Promise.race([
+    runInPage(view, NETSUITE_CONTEXT).catch(() => null),
+    new Promise((done) => setTimeout(() => done(null), 800)),
+  ])) as NetSuiteContext | null;
+  // Another Ctrl+M or a tab switch while the page answered.
+  if (key !== netsuiteFindKey || state.value.active !== tab.id) return;
+  netsuiteFind.value = { tabId: tab.id, origin, url: tab.url, context, key };
+}
+function closeNetSuiteFind() {
+  const open = netsuiteFind.value;
+  netsuiteFindKey++;
+  netsuiteFind.value = null;
+  if (open && open.tabId === state.value.active) webviews.get(open.tabId)?.focus();
+}
+function netsuiteNavigate(url: string) {
+  const tabId = netsuiteFind.value?.tabId;
+  const view = tabId && webviews.get(tabId);
+  if (!view) return;
+  if (aiLocked(tabId)) return say("AI is using this tab. Take control first.");
+  view.loadURL(url).catch(() => undefined);
+}
+watch(() => state.value.active, () => {
+  if (netsuiteFind.value) closeNetSuiteFind();
+});
 // ---- Page popups (alert/confirm/prompt) as an Orvane card on their tab ----
 const pageDialogs = reactive<Record<string, PageDialog & { input: string }>>({});
 const pageDialogBox = new Map<string, HTMLElement>();
@@ -3760,6 +3813,7 @@ function shortcut(name: string) {
   if (name === "google-sign-in") say("Continue sign-in on the site in your system browser.");
   else if (name === "address") focusAddress();
   else if (name === "find") openFind();
+  else if (name === "netsuite-find") void openNetSuiteFind();
   else if (name === "new-tab") addTab();
   else if (name === "close-tab") {
     if (peek.value) closePeek();
@@ -4536,6 +4590,15 @@ function browserWheel(event: WheelEvent) {
           <Icon name="close" :size="12" />
         </button>
       </div>
+      <NetSuitePageFind
+        v-if="netsuiteFind && netsuiteFind.tabId === state.active && webviews.has(netsuiteFind.tabId)"
+        :key="netsuiteFind.key"
+        :origin="netsuiteFind.origin"
+        :url="netsuiteFind.url"
+        :context="netsuiteFind.context"
+        :navigate="netsuiteNavigate"
+        @close="closeNetSuiteFind"
+      />
       <template v-for="(dialog, tabId) in pageDialogs" :key="dialog.id">
         <div
           v-show="isShown(String(tabId))"
