@@ -12,13 +12,16 @@ test("UI Maker Lab wraps its tabs and zooms live variants", async ({ page: p }, 
   p.setDefaultTimeout(8000);
   await p.getByRole("button", { name: "Workspace options" }).click();
   await p.getByRole("button", { name: "Create UI Maker" }).click();
+  // Bring the new app into view: the canvas hides apps it does not show.
+  await p.getByRole("navigation", { name: "Canvas apps" }).getByRole("button", { name: "UI Maker" }).click();
   const app = p.locator(".canvas-app").last();
   await p.locator(".help").waitFor({ timeout: 30_000 });
   await p.locator(".help").dispatchEvent("pointerdown");
   await app.getByTitle("New component").click();
   await app.getByLabel("New component name").fill("Card");
   await app.getByLabel("New component name").press("Enter");
-  await app.locator(".library-item").first().click();
+  // A new component opens straight away.
+  await expect(app.locator(".crumb b")).toBeVisible({ timeout: 15_000 });
   await app.locator(".top .pills").getByRole("button", { name: "Lab" }).click();
 
   const api = (op: string, body: object) => p.request.post(`/__orvane/uimaker/${op}`, { data: body });

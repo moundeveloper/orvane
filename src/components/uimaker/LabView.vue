@@ -2,10 +2,12 @@
 // UI Maker Lab: the variants of one round side by side as tabs, live and
 // interactive. Agents write rounds and variants through the uimaker_lab_*
 // MCP tools; picking a variant saves it as the component's next iteration.
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { labUrl } from './editor.js';
 import { forwardCanvasZoom } from './overlay.js';
 import { adoptScrollbars } from '../../scrollbars';
+import { usePopover } from '../pickers/usePopover';
+import { vMotion } from '../../motion';
 
 const props = defineProps({ model: Object, editor: Object, zoom: Number });
 const ui = props.model.ui;
@@ -21,13 +23,44 @@ watch(() => [ui.c, open.value?.id], ([c, openId], previous) => {
   if (c !== lastC || !round.value || (openId && openId !== lastOpen)) ui.labRound = openId ?? rounds.value[0]?.id ?? null;
 }, { immediate: true });
 watch(() => [round.value?.id, round.value?.variants.length], () => {
-  if (round.value && !variant.value) ui.labVariant = round.value.variants[0]?.id ?? null;
+  if (round.value && !variant.value) ui.labVariant = round.value.picked ?? round.value.variants[0]?.id ?? null;
 }, { immediate: true });
 
-// A picked round is a snapshot: later versions (a delivered brief, another
-// round's pick) live in Review, so the chip says which one is newest.
-const latest = computed(() => (props.model.versions[ui.c] ?? []).at(-1)?.n);
-const newer = computed(() => round.value?.status === 'picked' && latest.value > round.value.pickedAs ? latest.value : null);
+// Once a variant is picked, only it stays as a tab; the others move to the
+// Discarded list, where they can still be opened.
+const picked = computed(() => round.value?.status === 'picked' ? round.value.picked : null);
+const tabs = computed(() => picked.value ? round.value.variants.filter(v => v.id === picked.value) : round.value?.variants ?? []);
+const discarded = computed(() => picked.value ? round.value.variants.filter(v => v.id !== picked.value) : []);
+const viewingDiscarded = computed(() => discarded.value.some(v => v.id === ui.labVariant));
+
+// The pick and its later iterations: from the version it was saved as up to
+// the next round's pick. Each opens in Review.
+const versions = computed(() => props.model.versions[ui.c] ?? []);
+const latest = computed(() => versions.value.at(-1)?.n);
+const lineage = computed(() => {
+  const from = round.value?.status === 'picked' ? round.value.pickedAs : null;
+  if (!from) return [];
+  const later = rounds.value.filter(r => r.status === 'picked' && r.pickedAs > from).map(r => r.pickedAs);
+  const until = later.length ? Math.min(...later) : Infinity;
+  return versions.value.filter(v => v.n >= from && v.n < until).map(v => v.n);
+});
+const shownLineage = computed(() => lineage.value.length > 5 ? [lineage.value[0], null, ...lineage.value.slice(-3)] : lineage.value);
+function openInReview(n) {
+  props.editor.setMode('review');
+  props.editor.openVersion(n);
+}
+
+const discardTrigger = ref(), discardList = ref();
+const discardMenu = usePopover(discardTrigger, discardList, 200, { width: 16, alignEnd: true });
+const discardOpen = discardMenu.open, discardStyle = discardMenu.style;
+function openDiscarded(id) {
+  ui.labVariant = id;
+  discardMenu.close(true);
+}
+function showDiscarded() {
+  discardMenu.show();
+  void nextTick(() => discardList.value?.querySelector('button')?.focus({ preventScroll: true }));
+}
 
 const src = computed(() => variant.value && labUrl(ui.c, round.value.id, variant.value.id, variant.value.mtime));
 const picking = ref(false);
@@ -100,16 +133,36 @@ async function pick() {
   <header v-if="round" class="lab-bar">
     <span class="lab-kind">{{ round.kind === 'new' ? 'New' : 'Redesign' }}</span>
     <b class="lab-title" :title="round.title">{{ round.title }}</b>
-    <div v-if="round.variants.length" class="pills lab-tabs" role="tablist" aria-label="Variants">
-      <button v-for="(item, index) in round.variants" :key="item.id" role="tab" :class="{ on: item.id === ui.labVariant }"
+    <div v-if="tabs.length" class="pills lab-tabs" role="tablist" aria-label="Variants">
+      <button v-for="(item, index) in tabs" :key="item.id" role="tab" :class="{ on: item.id === ui.labVariant }"
         :aria-selected="item.id === ui.labVariant" :title="index < 9 ? `${item.label} (${index + 1})` : item.label"
-        @click="ui.labVariant = item.id">{{ item.label }}<span v-if="item.id === round.picked" class="lab-won" aria-label="picked"></span></button>
+        @click="ui.labVariant = item.id">{{ item.label }}<span v-if="item.id === picked" class="lab-won" aria-label="picked"></span></button>
+    </div>
+    <span v-if="viewingDiscarded" class="chip lab-discarded-chip">{{ variant.label }} · discarded</span>
+    <div v-if="lineage.length" class="lab-lineage" role="group" aria-label="The pick and its later versions">
+      <span class="lab-lineage-label">Picked as</span>
+      <template v-for="(n, index) in shownLineage" :key="n ?? 'gap'">
+        <span v-if="index" class="lab-lineage-sep" aria-hidden="true">›</span>
+        <span v-if="n === null" class="lab-lineage-gap">…</span>
+        <button v-else type="button" :title="`Open v${n} in Review`" @click="openInReview(n)">
+          v{{ n }}<span v-if="n === latest" class="lab-lineage-latest">Latest</span>
+        </button>
+      </template>
     </div>
     <div class="spacer"></div>
-    <span v-if="round.status === 'picked'" class="chip green">Picked as v{{ round.pickedAs }}</span>
-    <span v-if="newer" class="chip lab-newer" :title="`v${newer} is newer than this round. Open it in Review.`">Now v{{ newer }}</span>
-    <span v-else-if="round.status === 'closed'" class="chip">Closed</span>
-    <button v-else class="btn primary" :disabled="!variant || picking" @click="pick">Pick</button>
+    <button v-if="discarded.length" ref="discardTrigger" type="button" class="btn lab-discarded" :class="{ on: viewingDiscarded }"
+      aria-haspopup="listbox" :aria-expanded="discardOpen" @click.stop="showDiscarded">Discarded {{ discarded.length }}</button>
+    <span v-if="round.status === 'closed'" class="chip">Closed</span>
+    <button v-else-if="round.status !== 'picked'" class="btn primary" :disabled="!variant || picking" @click="pick">Pick</button>
+    <Teleport to="body">
+      <div v-if="discardOpen" ref="discardList" class="select-popover um-discarded" v-motion="{ kind: 'popover' }"
+        :style="discardStyle" role="listbox" aria-label="Discarded variants" @pointerdown.stop @wheel.stop
+        @keydown.esc.stop.prevent="discardMenu.close(true)">
+        <button v-for="item in discarded" :key="item.id" type="button" role="option" :aria-selected="item.id === ui.labVariant"
+          @click="openDiscarded(item.id)">{{ item.label }}</button>
+        <button v-if="viewingDiscarded" type="button" role="option" aria-selected="false" class="um-discarded-back" @click="openDiscarded(picked)">Back to the pick</button>
+      </div>
+    </Teleport>
   </header>
   <div class="lab-stage" :style="{ '--lab-zoom': zoom }">
     <div v-if="src" class="lab-scroll">

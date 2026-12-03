@@ -7,13 +7,16 @@ async function openCard(page: Page) {
   page.setDefaultTimeout(8000);
   await page.getByRole("button", { name: "Workspace options" }).click();
   await page.getByRole("button", { name: "Create UI Maker" }).click();
+  // Bring the new app into view: the canvas hides apps it does not show.
+  await page.getByRole("navigation", { name: "Canvas apps" }).getByRole("button", { name: "UI Maker" }).click();
   const app = page.locator(".canvas-app").last();
-  await page.locator(".help").waitFor();
+  await page.locator(".help").waitFor({ timeout: 30_000 });
   await page.locator(".help").dispatchEvent("pointerdown");
   await app.getByTitle("New component").click();
   await app.getByLabel("New component name").fill("Card");
   await app.getByLabel("New component name").press("Enter");
-  await app.locator(".library-item").first().click();
+  // A new component opens straight away.
+  await expect(app.locator(".crumb b")).toBeVisible({ timeout: 15_000 });
   await expect
     .poll(() => app.locator('[data-el="frame"]').evaluate((f) => (f as HTMLIFrameElement).contentDocument?.URL.includes("/v1/") && (f as HTMLIFrameElement).contentDocument?.readyState === "complete"))
     .toBe(true);

@@ -145,9 +145,11 @@ export function mountEditor(model, root, { view = null, onView = () => {} } = {}
   const bworld = sv('g', {}, bcam), bdraftG = sv('g', {}, bcam), bpinsG = sv('g', {}, bcam);
 
   // ---------- view ----------
+  // Labels move in the next frame's draw, together with the overlay: placing
+  // them here as well laid the page out twice for every pointer move.
   function applyView() {
     stage.style.transform = `translate(${ui.px}px,${ui.py}px) scale(${ui.zoom})`;
-    positionLabels(); draw();
+    draw();
   }
   function fit() {
     const c = comp(); if (!c) return;
@@ -252,27 +254,57 @@ export function mountEditor(model, root, { view = null, onView = () => {} } = {}
       });
     });
   }
+  // Pin labels are kept between frames and rebuilt only when what they show
+  // changes. Placing them reads every size first and writes after, so a frame
+  // costs at most one layout however many notes there are.
+  const labelEls = new Map();
+  function clearLabels() { labels.replaceChildren(); labelEls.clear(); }
+  function buildLabel(n, i) {
+    const id = n.id;
+    const el = h('div', { class: 'plabel' + (id === ui.note ? ' on' : ''), 'data-id': id, style: `--c:${n.color}`, 'aria-label': 'Drag to move · double-click to edit' },
+      h('b', {}, i + 1), h('span', { class: n.title ? '' : 'ph' }, n.title || 'Describe this…'),
+      n.refs?.length ? h('em', {}, icon('image'), n.refs.length) : null);
+    // Look the note up when used: undo replaces the note objects.
+    const note = () => model.state?.notes.find(x => x.id === id);
+    el.addEventListener('pointerdown', e => { const x = note(); if (x) labelDown(e, x); });
+    el.addEventListener('dblclick', () => { const x = note(); if (x) editLabel(x); });
+    return el;
+  }
   function renderLabels() {
     if (editing) return positionLabels();
-    labels.replaceChildren();
-    if (ui.mode === 'compare') return [];
-    cur(model.state.notes).forEach((n, i) => {
-      const el = h('div', { class: 'plabel' + (n.id === ui.note ? ' on' : ''), 'data-id': n.id, style: `--c:${n.color}`, 'aria-label': 'Drag to move · double-click to edit' },
-        h('b', {}, i + 1), h('span', { class: n.title ? '' : 'ph' }, n.title || 'Describe this…'),
-        n.refs?.length ? h('em', {}, icon('image'), n.refs.length) : null);
-      el.addEventListener('pointerdown', e => labelDown(e, n));
-      el.addEventListener('dblclick', () => editLabel(n));
-      labels.append(el);
+    if (ui.mode === 'compare') { clearLabels(); return []; }
+    const notes = cur(model.state.notes), keep = new Set();
+    notes.forEach((n, i) => {
+      const sig = [i, n.title, n.color, n.refs?.length || 0, n.id === ui.note].join('\u0001');
+      let entry = labelEls.get(n.id);
+      if (!entry || entry.sig !== sig) {
+        const el = buildLabel(n, i);
+        entry?.el.remove();
+        entry = { el, sig, width: 0 };
+        labelEls.set(n.id, entry);
+      }
+      keep.add(n.id);
+      if (labels.children[i] !== entry.el) labels.insertBefore(entry.el, labels.children[i] ?? null);
     });
+    for (const [id, entry] of labelEls) if (!keep.has(id)) { entry.el.remove(); labelEls.delete(id); }
     return positionLabels();
   }
   function positionLabels() {
-    const visibleNotes = [];
+    const notes = new Map((model.state?.notes ?? []).map(n => [n.id, n]));
+    const width = labels.clientWidth;
+    // Reads: label widths (only for labels built since the last frame) and
+    // element pins' boxes inside the component.
+    const placed = [];
     for (const el of labels.children) {
-      const n = model.state?.notes.find(n => n.id === el.dataset.id); if (!n) continue;
-      const width = labels.clientWidth;
+      const n = notes.get(el.dataset.id); if (!n) continue;
+      const entry = labelEls.get(n.id);
+      if (entry && entry.el === el && !entry.width) entry.width = el.offsetWidth;
       const target = n.elementPin ? resolveTarget(n) : null;
-      const bounds = target ? rectOf(target) : null;
+      placed.push({ el, n, bounds: target ? rectOf(target) : null, labelWidth: entry?.el === el ? entry.width : el.offsetWidth });
+    }
+    // Writes.
+    const visibleNotes = [];
+    for (const { el, n, bounds, labelWidth } of placed) {
       const x = bounds ? bounds.x + bounds.w / 2 : n.x;
       const y = bounds ? bounds.y + bounds.h / 2 : n.y;
       const pinX = ui.px + x * ui.zoom;
@@ -283,7 +315,6 @@ export function mountEditor(model, root, { view = null, onView = () => {} } = {}
       // side or slides back inside, at any view width. A label the user has
       // dragged stays exactly where it was put, like it does vertically.
       if (!n.labelMoved && pinX >= 0 && pinX <= width) {
-        const labelWidth = el.offsetWidth;
         const margin = 8;
         if (!left && anchor + labelWidth > width - margin) {
           left = true;
@@ -326,6 +357,8 @@ export function mountEditor(model, root, { view = null, onView = () => {} } = {}
   }
   function editLabel(n) {
     editing = null; renderLabels();
+    // The label is edited in place; rebuild it once the edit ends.
+    const edited = labelEls.get(n.id); if (edited) edited.sig = '';
     const el = labels.querySelector(`[data-id="${CSS.escape(n.id)}"] span`); if (!el) return;
     editing = n.id;
     el.classList.remove('ph'); el.textContent = n.title; el.contentEditable = 'plaintext-only'; el.focus();
@@ -483,7 +516,7 @@ export function mountEditor(model, root, { view = null, onView = () => {} } = {}
     ui.board = 'global';
     frame.onload = null;
     frame.removeAttribute('src');
-    labels.replaceChildren();
+    clearLabels();
     ov.querySelectorAll('.dyn').forEach(node => node.remove());
     renderBoard();
   }
@@ -557,7 +590,22 @@ export function mountEditor(model, root, { view = null, onView = () => {} } = {}
     } catch (e) { toast('Could not measure: ' + e.message); }
   }
 
-  // ---------- timeline ----------
+  // Two-way compare: the left side is the open version, the right side the
+  // compared one. Choosing a side's version, or swapping, moves the open
+  // version with it.
+  function setCompareLeft(n) {
+    if (n === ui.v) return;
+    if (ui.cmp.against === 'v' + n) ui.cmp.against = 'v' + ui.v;
+    openVersion(n);
+  }
+  function swapCompare() {
+    if (!/^v\d+$/.test(ui.cmp.against)) return;
+    const right = +ui.cmp.against.slice(1);
+    ui.cmp.against = 'v' + ui.v;
+    openVersion(right);
+  }
+
+  // ---------- versions ----------
   function openVersion(n) {
     ui.v = n; ui.note = null; ui.ref = ui.bpin = null; ui.board = 'global';
     rememberView();
@@ -932,13 +980,23 @@ export function mountEditor(model, root, { view = null, onView = () => {} } = {}
       if (target) { hover = rectOf(target); model.elementPreview = cssPath(target); draw(); }
       return handled();
     }
+    // Alt+← / Alt+→ step through the versions.
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && ui.mode !== 'lab') {
+      const list = vers(), at = list.findIndex(x => x.n === ui.v), next = list[at + (e.key === 'ArrowLeft' ? -1 : 1)];
+      handled();
+      if (next) ui.mode === 'compare' ? setCompareLeft(next.n) : openVersion(next.n);
+      return;
+    }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (ui.mode === 'lab') {
       const round = (model.lab[ui.c] || []).find(r => r.id === ui.labRound);
-      const variant = /^[1-9]$/.test(key) && round?.variants[+key - 1];
+      // A picked round shows only its winner as a tab; the rest are discarded.
+      const tabs = round?.status === 'picked' ? round.variants.filter(v => v.id === round.picked) : round?.variants;
+      const variant = /^[1-9]$/.test(key) && tabs?.[+key - 1];
       if (variant) { ui.labVariant = variant.id; handled(); }
       return;
     }
+    if (ui.mode === 'compare' && key === 's' && !overBoard) { handled(); return swapCompare(); }
     const o = bowner();
     if (e.key === 'Delete' || e.key === 'Backspace') {
       if (ui.bpin && o) { handled(); snap(); o.bpins = o.bpins.filter(p => p.id !== ui.bpin); ui.bpin = null; save(); return renderBoard(); }
@@ -1073,7 +1131,7 @@ export function mountEditor(model, root, { view = null, onView = () => {} } = {}
       if (saveT) flush().catch(() => {});
       frame.onload = null;
     },
-    openComp, openVersion, openSavedView, newComponent, showLibrary, renameComponent, deleteComponent, resize, setMode,
+    openComp, openVersion, setCompareLeft, swapCompare, openSavedView, newComponent, showLibrary, renameComponent, deleteComponent, resize, setMode,
     setTool, setColor, setBoardColor, selectNote, deleteNote, updateNoteTitle,
     updateNoteColor, setTweak, removeTweak, selectBoard, updateCaption,
     toggleTarget, removeRef, measure, save, copyPrompt, exportBrief, fit, addReviewedReferences,

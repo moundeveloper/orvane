@@ -35,6 +35,7 @@ function show(round) {
       <span class="lab-round-meta">
         <span>{{ round.kind === 'new' ? 'New' : 'Redesign' }}</span>
         <span v-if="round.status === 'picked'">{{ label(round, round.picked) }} → v{{ round.pickedAs }}</span>
+        <span v-if="round.status === 'picked' && round.variants.length > 1">{{ round.variants.length - 1 }} discarded</span>
         <span v-else>{{ round.variants.length }} {{ round.variants.length === 1 ? 'variant' : 'variants' }}</span>
         <span>{{ ago(round.at) }}</span>
       </span>
