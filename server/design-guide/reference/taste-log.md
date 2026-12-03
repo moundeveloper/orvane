@@ -145,3 +145,10 @@ Quotes are the owner's own words (typos kept out). Newest last. Add to this file
 ## NetSuite Bundles (01.12.2026)
 
 - Rejected the environment chip (account ID, e.g. `1964539`) in the Bundles toolbar and breadcrumb: the NetSuite app's environment selector already shows which environment you are on, so repeating it inside a view is noise.
+
+## UI Maker versions, compare and Lab (03.12.2026)
+
+- Versions belong beside the section tabs (Review / Inspect / Compare / Lab), not in a strip at the bottom of the artboard. It must be obvious which version is open and which is the latest: the open one is the filled control, the newest carries a Latest tag, an older one says "of vN" and offers Go to vN.
+- Called the one-sided Compare bar ("v3 against …") "really a mess". Compare is two-way: a Left and a Right version, a Swap button (S), and the open version follows the left side when swapping or choosing.
+- Lab: once a variant is picked, the other variants leave the tabs for a Discarded list (still openable). Only the pick and its later iterations stay visible.
+- Asked whether the header may wrap to a second row in a narrow app: "Keep one row, compact". In a narrow UI Maker the header drops what is reachable elsewhere (breadcrumb "Components /", version steppers and jump) and tightens its controls instead of wrapping.

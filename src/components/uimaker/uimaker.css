@@ -78,13 +78,30 @@
 
 /* ---------- main ---------- */
 .uimaker .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
-.uimaker .top { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px; border-bottom: 1px solid var(--um-line); }
+.uimaker .top { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 8px; border-bottom: 1px solid var(--um-line); container: um-top / inline-size; }
 .uimaker .crumb { display: flex; align-items: center; gap: 5px; white-space: nowrap; min-width: 0; flex: 0 1 auto; margin-right: 4px; }
 .uimaker .crumb button, .uimaker .crumb span { color: var(--um-mut); }
 .uimaker .crumb button:hover { color: var(--um-strong); }
 .uimaker .crumb em { color: var(--um-dim); font-style: normal; }
 .uimaker .crumb b { font-weight: 500; color: var(--um-strong); overflow: hidden; text-overflow: ellipsis; }
 .uimaker .editor-controls { display: flex; align-items: center; flex: 1 0 auto; gap: 6px; min-width: 0; }
+/* The header stays on one row. In a narrow app it drops what is reachable
+   elsewhere: the breadcrumb's "Components /" (the sidebar title opens the
+   list), the version steppers and jump (Alt+←/→ and the version list). */
+@container um-top (max-width: 940px) {
+  .uimaker .crumb > button, .uimaker .crumb > em { display: none; }
+  .uimaker .vpick .vstep, .uimaker .vpick .vjump { display: none; }
+  .uimaker .top .pills button { padding: 2px 6px; }
+  .uimaker .editor-controls { gap: 5px; }
+  /* Width and height still fit four digits and their steppers. */
+  .uimaker .size > .number-field { width: 86px; }
+  .uimaker .size > .number-field > input[type="text"] { padding-inline: 4px; }
+  .uimaker .size { gap: 3px; }
+  .uimaker .size .auto { padding: 3px 6px; }
+  .uimaker .size .number-stepper > button { width: 20px; }
+  .uimaker .top .field button { padding: 1px 5px; }
+  .uimaker .top .zoom span { width: 36px; }
+}
 .uimaker .editor-controls > * { flex: none; }
 .uimaker .editor-controls > .spacer { flex: 1; }
 
@@ -135,17 +152,45 @@
   width: max-content; max-width: calc(100% - 76px); white-space: nowrap; background: var(--um-card); box-shadow: inset 0 0 0 1px var(--um-line), var(--um-shadow); }
 .uimaker .cmp-select { flex: none; width: 140px; }
 .uimaker .cmpbar .match { color: var(--um-green); font-variant-numeric: tabular-nums; }
-.uimaker .hint { position: absolute; z-index: 4; right: 12px; bottom: 50px; color: var(--um-dim); font-size: 11px; pointer-events: none; }
+.uimaker .hint { position: absolute; z-index: 4; right: 12px; bottom: 12px; color: var(--um-dim); font-size: 11px; pointer-events: none; }
 
-.uimaker .timeline { position: absolute; z-index: 5; left: 50%; bottom: 10px; transform: translateX(-50%); display: flex; gap: 2px; padding: 3px; border-radius: 10px; max-width: calc(100% - 90px); overflow-x: auto;
-  background: var(--um-card); box-shadow: inset 0 0 0 1px var(--um-line), var(--um-shadow); }
-.uimaker .timeline button { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 7px; color: var(--um-mut); font-size: 11.5px; white-space: nowrap; }
-.uimaker .timeline button:hover { color: var(--um-strong); }
-.uimaker .timeline button.on { color: var(--um-strong); background: var(--um-hover); box-shadow: inset 0 0 0 1px var(--um-line2); font-weight: 500; }
-.uimaker .timeline button.cmp { box-shadow: inset 0 0 0 1px var(--um-accent); color: var(--um-strong); }
-.uimaker .timeline .who { width: 5px; height: 5px; border-radius: 50%; background: var(--um-dim); }
-.uimaker .timeline .who.ai { background: var(--um-teal); }
-.uimaker .timeline small { color: var(--um-orange); font-size: 10.5px; }
+.uimaker .cmp-side { color: var(--um-dim); font-size: 11px; }
+.uimaker .cmp-swap { width: 26px; height: 26px; font-size: 14px; color: var(--um-strong); }
+/* Which version sits on which side, above the artboard's corners. */
+.uimaker .cmp-tag { position: absolute; bottom: 100%; z-index: 4; margin-bottom: 6px; padding: 1px 7px; border-radius: 5px; font-size: 11px; line-height: 16px; font-weight: 500;
+  color: var(--um-strong); background: var(--um-card); box-shadow: inset 0 0 0 1px var(--um-line2); pointer-events: none; white-space: nowrap; }
+.uimaker .cmp-tag.left { left: 0; transform: scale(var(--handle-scale)); transform-origin: left bottom; }
+.uimaker .cmp-tag.right { right: 0; transform: scale(var(--handle-scale)); transform-origin: right bottom; }
+
+/* ---------- versions, beside the section tabs ---------- */
+.uimaker .vpick { display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px; background: var(--um-well); box-shadow: inset 0 0 0 1px var(--um-line); }
+.uimaker .vpick .vstep { width: 20px; height: 22px; border-radius: 5px; color: var(--um-mut); font-size: 14px; line-height: 1; }
+.uimaker .vpick .vstep:not(:disabled):hover { color: var(--um-strong); background: var(--um-hover); }
+.uimaker .vtrigger { display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 6px 0 8px; border-radius: 5px; color: var(--um-strong);
+  background: var(--um-card); box-shadow: 0 1px 2px #43576420, inset 0 0 0 1px var(--um-line); }
+.uimaker .vtrigger b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.uimaker .vtrigger .vchev { width: 11px; height: 11px; color: var(--um-mut); }
+.uimaker .vtrigger.old { box-shadow: 0 1px 2px #43576420, inset 0 0 0 1px #c8743c66; }
+.uimaker .vjump { height: 22px; padding: 0 8px; border-radius: 5px; color: var(--um-orange); font-size: 11.5px; white-space: nowrap; }
+.uimaker .vjump:hover { background: var(--um-hover); }
+.uimaker .vpick .who, .um-versions .who { width: 6px; height: 6px; border-radius: 50%; background: #8b9ba6; flex: none; }
+.uimaker .vpick .who.ai, .um-versions .who.ai { background: #3c9a95; }
+.uimaker .vtag, .um-versions .vtag { padding: 0 5px; border-radius: 4px; font-size: 10.5px; line-height: 15px; font-weight: 500; color: #8b9ba6; white-space: nowrap; flex: none; }
+.uimaker .vtrigger .vtag:not(.latest) { color: #c8743c; padding: 0; font-weight: 400; }
+.uimaker .vtag.latest, .um-versions .vtag.latest { color: #2f9a5c; background: #2f9a5c1a; }
+.um-versions .vtag.cmp { color: #45697e; background: #6f899822; }
+
+/* The list (teleported to the page, so plain colours). */
+.um-versions { display: flex; flex-direction: column; gap: 1px; max-height: 26.5em; width: 24em; font-size: inherit; }
+.um-versions button { display: flex; align-items: center; gap: .6em; width: 100%; min-height: 2.6em; padding: .45em .7em; border: 0; border-radius: 5px;
+  background: none; color: #455968; font: inherit; text-align: left; cursor: pointer; }
+.um-versions button[data-highlighted="true"] { background: #e2ecf2; }
+.um-versions button[aria-selected="true"] { background: #dde8ef; color: #2f4250; }
+.um-versions b { flex: none; min-width: 2.2em; font-weight: 600; font-variant-numeric: tabular-nums; color: #2f4250; }
+.um-versions .vsum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.um-versions .vnotes { flex: none; color: #c8743c; font-size: .9em; }
+.um-versions .vcheck { display: inline-flex; width: 1.1em; height: 1.1em; flex: none; color: #45697e; }
+.um-versions .vcheck svg { width: 100%; height: 100%; }
 
 /* ---------- library ---------- */
 .uimaker .library { width: min(100%, 920px); margin-inline: auto; padding: 18px; overflow: auto; }
@@ -264,6 +309,19 @@
 /* Many variants wrap onto more rows inside the same well; the bar grows. */
 .uimaker .lab-tabs { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; }
 .uimaker .lab-tabs button { white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
+.uimaker .lab-lineage { display: flex; align-items: center; gap: 3px; flex: none; color: var(--um-dim); font-size: 11.5px; white-space: nowrap; }
+.uimaker .lab-lineage-label { margin-right: 3px; }
+.uimaker .lab-lineage button { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; border-radius: 5px; color: var(--um-strong); font-weight: 500; font-variant-numeric: tabular-nums; }
+.uimaker .lab-lineage button:hover { background: var(--um-hover); }
+.uimaker .lab-lineage-latest { padding: 0 5px; border-radius: 4px; font-size: 10.5px; line-height: 15px; color: var(--um-green); background: #2f9a5c1a; }
+.uimaker .lab-lineage-sep, .uimaker .lab-lineage-gap { color: var(--um-dim); }
+.uimaker .lab-discarded.on { color: var(--um-strong); background: var(--um-hover); }
+.uimaker .lab-discarded-chip { color: var(--um-orange); background: #c8743c14; }
+.um-discarded { display: flex; flex-direction: column; gap: 1px; width: 16em; max-height: 18em; }
+.um-discarded button { width: 100%; min-height: 2.4em; padding: .4em .7em; border: 0; border-radius: 5px; background: none; color: #455968; font: inherit; text-align: left; cursor: pointer; }
+.um-discarded button:hover, .um-discarded button:focus-visible { background: #e2ecf2; outline: none; }
+.um-discarded button[aria-selected="true"] { color: #2f4250; font-weight: 500; }
+.um-discarded .um-discarded-back { margin-top: 3px; border-top: 1px solid #dde4e8; border-radius: 0 0 5px 5px; color: #45697e; }
 .uimaker .lab-won { width: 5px; height: 5px; border-radius: 50%; background: var(--um-green); }
 /* The selected variant's explanation sits at the bottom of the rounds panel. */
 .uimaker .lab-about { display: flex; flex-direction: column; gap: 6px; flex: none; min-width: 0; margin-top: auto; padding: 10px 4px 0; border-top: 1px solid var(--um-line); font-size: 12px; line-height: 1.55; }

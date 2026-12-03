@@ -13,6 +13,8 @@ async function openUiMaker(p: Page, name: string) {
   p.setDefaultTimeout(8000);
   await p.getByRole("button", { name: "Workspace options" }).click();
   await p.getByRole("button", { name: "Create UI Maker" }).click();
+  // Bring the new app into view: the canvas hides apps it does not show.
+  await p.getByRole("navigation", { name: "Canvas apps" }).getByRole("button", { name: "UI Maker" }).click();
   const app = p.locator(".canvas-app").last();
   // On a fresh dev server the first UI Maker compiles its editor on demand,
   // which takes about 9s, longer than the 8s default above.
@@ -21,7 +23,8 @@ async function openUiMaker(p: Page, name: string) {
   await app.getByTitle("New component").click();
   await app.getByLabel("New component name").fill(name);
   await app.getByLabel("New component name").press("Enter");
-  await app.locator(".library-item").first().click();
+  // A new component opens straight away.
+  await expect(app.locator(".crumb b")).toBeVisible({ timeout: 15_000 });
   const post = async (op: string, body: object) => (await p.request.post(`/__orvane/uimaker/${op}`, { data: body })).json();
   // The editor has saved its own state before any outside write.
   await expect.poll(async () => (await post("state", {})).state.components.length).toBe(1);
@@ -44,7 +47,7 @@ test("UI Maker shows a component added from outside the editor without a reload"
   await expect(list).toHaveText([/Card/, /Wheel/]);
   await list.nth(1).click();
   await expect(app.locator(".crumb, header").getByText("Wheel").first()).toBeVisible();
-  await expect(app.locator(".timeline button")).toHaveCount(1);
+  await expect(app.locator(".vtrigger")).toContainText("v1");
 
   // The editor's next save keeps the added component.
   await app.getByTitle("New component").click();

@@ -16,14 +16,17 @@ test("UI Maker Lab shows a round's variants as tabs, follows the agent's writes 
   p.setDefaultTimeout(8000);
   await p.getByRole("button", { name: "Workspace options" }).click();
   await p.getByRole("button", { name: "Create UI Maker" }).click();
+  // Bring the new app into view: the canvas hides apps it does not show.
+  await p.getByRole("navigation", { name: "Canvas apps" }).getByRole("button", { name: "UI Maker" }).click();
   const app = p.locator(".canvas-app").last();
   await p.locator(".help").waitFor({ timeout: 30_000 });
   await p.locator(".help").dispatchEvent("pointerdown");
   await app.getByTitle("New component").click();
   await app.getByLabel("New component name").fill("Card");
   await app.getByLabel("New component name").press("Enter");
-  await app.locator(".library-item").first().click();
-  await expect(app.locator(".timeline button")).toHaveCount(1);
+  // A new component opens straight away.
+  await expect(app.locator(".crumb b")).toBeVisible({ timeout: 15_000 });
+  await expect(app.locator(".vtrigger")).toContainText("v1");
 
   const api = async (op: string, body: object) => {
     const r = await p.request.post(`/__orvane/uimaker/${op}`, { data: body });
@@ -82,9 +85,12 @@ test("UI Maker Lab shows a round's variants as tabs, follows the agent's writes 
   // Picking saves the variant as the next iteration and closes the round.
   await app.locator(".lab-bar").getByRole("button", { name: "Pick" }).click();
   // Picking renders the new iteration's snapshot, which can take a while on a cold start.
-  await expect(app.locator(".lab-bar .chip")).toHaveText("Picked as v2", { timeout: 30_000 });
-  await expect(app.locator(".timeline button")).toHaveCount(2);
+  await expect(app.locator(".lab-lineage")).toHaveText(/Picked as\s*v2\s*Latest/, { timeout: 30_000 });
+  // Only the pick stays as a tab; the other variant moves to Discarded.
+  await expect(tabs).toHaveText(["Sharp"]);
+  await expect(app.locator(".lab-bar").getByRole("button", { name: "Discarded 1" })).toBeVisible();
   await expect(app.locator(".lab-round").first()).toContainText("Sharp → v2");
+  await expect(app.locator(".lab-round").first()).toContainText("1 discarded");
   await expect(app.locator(".lab-round").first()).not.toContainText("Now");
   expect((await api("lab-write", { c: "card", variant: "late", html: page("Late", "4px") })).ok).toBe(false);
 
@@ -93,17 +99,34 @@ test("UI Maker Lab shows a round's variants as tabs, follows the agent's writes 
   await expect(app.locator(".lab-title")).toHaveText("Card shadow");
   await expect(app.locator(".lab-empty")).toHaveText("No variants yet");
   await expect(app.locator(".lab-round")).toHaveCount(2);
-  await expect(app.locator(".lab-newer")).toHaveCount(0);
-  // Picking in the new round saves v3; the earlier round then says v3 is newer.
+  await expect(app.locator(".lab-lineage")).toHaveCount(0);
+  // Picking in the new round saves v3; the earlier round's line stops before it.
   await api("lab-write", { c: "card", variant: "lifted", label: "Lifted", html: page("Lifted", "8px") });
   await app.locator(".lab-bar").getByRole("button", { name: "Pick" }).click();
-  await expect(app.locator(".lab-bar .chip.green")).toHaveText("Picked as v3", { timeout: 30_000 });
-  await expect(app.locator(".lab-newer")).toHaveCount(0);
+  await expect(app.locator(".lab-lineage")).toHaveText(/Picked as\s*v3\s*Latest/, { timeout: 30_000 });
+  await expect(app.locator(".lab-bar").getByRole("button", { name: /Discarded/ })).toHaveCount(0);
   await app.locator(".lab-round").nth(1).click();
   await expect(app.locator(".lab-title")).toHaveText("Card corners");
-  await expect(app.locator(".lab-bar .chip.green")).toHaveText("Picked as v2");
-  await expect(app.locator(".lab-newer")).toHaveText("Now v3");
-  await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(app.locator(".lab-lineage").getByRole("button")).toHaveText(["v2"]);
+  await expect(tabs).toHaveText(["Sharp"]);
+  await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
+
+  // A discarded variant can still be opened, and the list leads back to the pick.
+  await app.locator(".lab-bar").getByRole("button", { name: "Discarded 1" }).click();
+  await p.getByRole("listbox", { name: "Discarded variants" }).getByRole("option", { name: "Soft" }).click();
+  await expect(frame.locator("#card")).toHaveText("Soft");
+  await expect(app.locator(".lab-discarded-chip")).toHaveText("Soft · discarded");
+  await app.locator(".lab-bar").getByRole("button", { name: "Discarded 1" }).click();
+  await p.getByRole("listbox", { name: "Discarded variants" }).getByRole("option", { name: "Back to the pick" }).click();
+  await expect(frame.locator("#card")).toHaveText("Sharp 2");
+  await expect(app.locator(".lab-discarded-chip")).toHaveCount(0);
+
+  // The pick's version opens in Review.
+  await app.locator(".lab-lineage").getByRole("button", { name: "v2" }).click();
+  await expect(app.locator(".top .pills").getByRole("button", { name: "Review" })).toHaveClass(/on/);
+  await expect(app.locator(".vtrigger")).toContainText("v2");
+  await expect(app.locator(".vtrigger")).toContainText("of v3");
+  await app.locator(".top .pills").getByRole("button", { name: "Lab" }).click();
 
   // Review mode is unchanged: its tools and the artboard come back.
   await app.locator(".top .pills").getByRole("button", { name: "Review" }).click();

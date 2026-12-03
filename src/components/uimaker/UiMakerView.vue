@@ -10,6 +10,7 @@ import ReviewPanel from './ReviewPanel.vue';
 import ReferenceReview from './ReferenceReview.vue';
 import LabView from './LabView.vue';
 import LabRounds from './LabRounds.vue';
+import VersionPicker from './VersionPicker.vue';
 import { measureFrame } from './overlay.js';
 import { adoptScrollbars } from '../../scrollbars';
 import { createEditorModel, mountEditor, COLORS, TOOLS, BTOOLS, compUrl, refUrl } from './editor.js';
@@ -191,8 +192,21 @@ const hint = computed(() => {
     eraser: 'Drag over strokes to erase',
   })[ui.tool] || 'Red = wrong · Green = want';
 });
+// Notes per version, for the version list.
+const noteCounts = computed(() => {
+  const counts = {};
+  for (const note of model.state?.notes ?? []) if (note.c === ui.c) counts[note.v] = (counts[note.v] ?? 0) + 1;
+  return counts;
+});
+const comparedVersion = computed(() => comparing.value && ui.cmp.against.startsWith('v') ? +ui.cmp.against.slice(1) : null);
+function selectVersion(n) {
+  if (ui.mode === 'compare') editor.value.setCompareLeft(n);
+  else editor.value.openVersion(n);
+}
+// Left side: any version (picking the right side's version swaps them).
+const leftOptions = computed(() => versions.value.map(v => ({ value: 'v' + v.n, label: 'v' + v.n + (v.n === latest.value ? ' · latest' : '') })));
 const compareOptions = computed(() => [
-  ...versions.value.filter(v => v.n !== ui.v).map(v => ({ value: 'v' + v.n, label: 'v' + v.n })),
+  ...versions.value.filter(v => v.n !== ui.v).map(v => ({ value: 'v' + v.n, label: 'v' + v.n + (v.n === latest.value ? ' · latest' : '') })),
   ...(component.value?.target ? [{ value: 'ref', label: 'Reference overlay' }] : []),
 ]);
 const comparing = computed(() => ui.mode === 'compare' && compareOptions.value.some(o => o.value === ui.cmp.against));
@@ -307,6 +321,8 @@ watch(() => [component.value?.width, component.value?.height, ui.h], () => {
           <button v-for="mode in ['review', 'inspect', 'compare', 'lab']" :key="mode" :class="{ on: ui.mode === mode }"
             :disabled="!component" @click="editor.setMode(mode)">{{ mode[0].toUpperCase() + mode.slice(1) }}</button>
         </div>
+        <VersionPicker v-if="component && ui.mode !== 'lab'" :versions="versions" :value="ui.v" :counts="noteCounts"
+          :compared="comparedVersion" @select="selectVersion" />
         <div class="spacer"></div>
         <button v-if="pendingReview" ref="referenceReviewTrigger" type="button" class="btn reference-review-trigger"
           :aria-expanded="referenceReviewOpen" @click="referenceReviewOpen ? closeReferenceReview() : showReferenceReview()">Review references</button>
@@ -360,6 +376,10 @@ watch(() => [component.value?.width, component.value?.height, ui.h], () => {
             </template>
           </div>
           <svg data-el="overlay" class="overlay" :style="{ pointerEvents: live ? 'none' : '', cursor }"><rect x="-8000" y="-8000" width="16000" height="16000" fill="transparent"/></svg>
+          <template v-if="comparing">
+            <span class="cmp-tag left">v{{ ui.v }}</span>
+            <span class="cmp-tag right">{{ ui.cmp.against === 'ref' ? 'Reference' : ui.cmp.against }}</span>
+          </template>
           <div v-if="comparing" class="split-divider" :style="{ left: ui.cmp.val + '%' }">
             <button type="button" class="split-handle" role="slider" aria-label="Comparison divider"
               :aria-valuemin="0" :aria-valuemax="100" :aria-valuenow="ui.cmp.val" :aria-valuetext="ui.cmp.val + '%'"
@@ -379,24 +399,20 @@ watch(() => [component.value?.width, component.value?.height, ui.h], () => {
       </div>
       <div v-if="ui.mode === 'compare'" class="cmpbar">
         <template v-if="comparing">
-          v{{ ui.v }} against
-          <CustomSelect v-model="ui.cmp.against" :options="compareOptions" class="cmp-select" aria-label="Compare against" />
+          <span class="cmp-side">Left</span>
+          <CustomSelect :model-value="'v' + ui.v" :options="leftOptions" class="cmp-select" aria-label="Left side"
+            @update:model-value="editor.setCompareLeft(+$event.slice(1))" />
+          <button type="button" class="iconbtn cmp-swap" :disabled="ui.cmp.against === 'ref'"
+            :title="ui.cmp.against === 'ref' ? 'The reference stays on the right' : 'Swap sides (S)'" aria-label="Swap sides"
+            @click="editor.swapCompare()">⇄</button>
+          <CustomSelect v-model="ui.cmp.against" :options="compareOptions" class="cmp-select" aria-label="Right side" />
+          <span class="cmp-side">Right</span>
           <button v-if="ui.cmp.against === 'ref'" class="btn" @click="editor.measure()">Measure</button>
           <span v-if="ui.cmp.against === 'ref' && component.match?.v === ui.v" class="match">{{ component.match.pct }}% match</span>
         </template>
         <template v-else>Nothing to compare yet. You need a second iteration, or mark a reference as the overlay (◎ on the reference canvas).</template>
       </div>
       <div class="hint" :role="model.error ? 'alert' : undefined">{{ model.error || (component ? model.elementPreview || hint : 'Loading UI Maker…') }}</div>
-      <div class="timeline">
-        <button v-for="entry in versions" :key="entry.n"
-          :class="{ on: ui.v === entry.n, cmp: ui.mode === 'compare' && ui.cmp.against === 'v' + entry.n }"
-          :title="entry.response?.summary || (entry.n === 1 ? 'Starting point' : 'Iteration ' + entry.n)" @click="editor.openVersion(entry.n)">
-          <span class="who" :class="{ ai: entry.response }"></span>v{{ entry.n }}
-          <template v-for="count in [model.state?.notes.filter(n => n.c === ui.c && n.v === entry.n).length]" :key="count">
-            <small v-if="count">{{ count }} {{ count === 1 ? 'note' : 'notes' }}</small>
-          </template>
-        </button>
-      </div>
     </section>
   </main>
 
